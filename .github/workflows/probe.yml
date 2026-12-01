@@ -1,0 +1,54 @@
+name: probe-data-sources
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/probe.yml']
+permissions:
+  contents: write
+jobs:
+  probe:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: probe
+        run: |
+          UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36"
+          out=probe.txt; : > $out
+          get() { # name url
+            echo "===== $1 $2" >> $out
+            code=$(curl -sL -m 40 -A "$UA" -o body.bin -w "%{http_code} %{size_download} %{content_type}" "$2")
+            echo "status: $code" >> $out
+            (iconv -f BIG5-HKSCS -t UTF-8 -c body.bin 2>/dev/null || cat body.bin) | head -c 2500 >> $out; echo >> $out
+            echo "--- utf8 raw ---" >> $out; head -c 1200 body.bin | tr -d '\000' >> $out; echo >> $out
+          }
+          post() { # name url data
+            echo "===== POST $1 $2 [$3]" >> $out
+            code=$(curl -sL -m 60 -A "$UA" -o body.bin -w "%{http_code} %{size_download} %{content_type}" -d "$3" "$2")
+            echo "status: $code" >> $out
+            head -c 3000 body.bin >> $out; echo >> $out
+            echo "--- grep eps ---" >> $out; grep -o '每股盈餘[^<]*' body.bin | head -3 >> $out
+            grep -c '<tr' body.bin >> $out
+          }
+          get rev_mopsov_sii https://mopsov.twse.com.tw/nas/t21/sii/t21sc03_115_10_0.html
+          get rev_mopsov_otc https://mopsov.twse.com.tw/nas/t21/otc/t21sc03_115_10_0.html
+          get rev_mops_sii https://mops.twse.com.tw/nas/t21/sii/t21sc03_115_10_0.html
+          get rev_mopsov_csv https://mopsov.twse.com.tw/nas/t21/sii/t21sc03_115_10.csv
+          post eps_mopsov https://mopsov.twse.com.tw/mops/web/ajax_t163sb04 "encodeURIComponent=1&step=1&firstin=1&off=1&isQuery=Y&TYPEK=sii&year=115&season=02"
+          post eps_mops https://mops.twse.com.tw/mops/web/ajax_t163sb04 "encodeURIComponent=1&step=1&firstin=1&off=1&isQuery=Y&TYPEK=sii&year=115&season=02"
+          get twse_rev https://openapi.twse.com.tw/v1/opendata/t187ap05_L
+          get twse_eps https://openapi.twse.com.tw/v1/opendata/t187ap14_L
+          get tpex_rev https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap05_O
+          get tpex_eps https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap14_O
+          get finmind "https://api.finmindtrade.com/api/v4/data?dataset=TaiwanStockMonthRevenue&data_id=2330&start_date=2025-01-01"
+          get finmind_all "https://api.finmindtrade.com/api/v4/data?dataset=TaiwanStockMonthRevenue&start_date=2026-10-01"
+      - name: commit result
+        run: |
+          git config user.name probe-bot; git config user.email probe@users.noreply.github.com
+          git checkout --orphan probe-results
+          git rm -rf --cached . > /dev/null
+          git add -f probe.txt
+          git commit -m "probe results"
+          git push -f origin probe-results
