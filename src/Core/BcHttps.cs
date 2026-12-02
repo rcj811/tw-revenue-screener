@@ -56,15 +56,36 @@ public static class BcHttps
             try
             {
                 int n;
-                while ((n = s.Read(buf, 0, buf.Length)) > 0) ms.Write(buf, 0, n);
+                while ((n = s.Read(buf, 0, buf.Length)) > 0)
+                {
+                    ms.Write(buf, 0, n);
+                    if (IsComplete(ms)) break; // 伺服器可能不主動斷線，收齊就停止
+                }
             }
             catch (TlsNoCloseNotifyException) { } // 伺服器沒送 close_notify 就斷線，資料已完整
+            catch (IOException) when (IsComplete(ms)) { }
             return Parse(ms.ToArray());
         }
         finally
         {
             try { protocol.Close(); } catch { }
         }
+    }
+
+    /// <summary>依 Content-Length 或 chunked 結尾判斷回應是否已完整接收</summary>
+    static bool IsComplete(MemoryStream ms)
+    {
+        var raw = ms.GetBuffer();
+        int len = (int)ms.Length;
+        int split = IndexOf(raw, new byte[] { 13, 10, 13, 10 }, 0, len);
+        if (split < 0) return false;
+        var head = Encoding.ASCII.GetString(raw, 0, split).ToLowerInvariant();
+        int bodyLen = len - split - 4;
+        var m = System.Text.RegularExpressions.Regex.Match(head, @"content-length:\s*(\d+)");
+        if (m.Success) return bodyLen >= int.Parse(m.Groups[1].Value);
+        if (head.Contains("transfer-encoding: chunked") || head.Contains("transfer-encoding:chunked"))
+            return len >= 5 && raw[len - 5] == (byte)'0' && raw[len - 4] == 13 && raw[len - 3] == 10 && raw[len - 2] == 13 && raw[len - 1] == 10;
+        return false;
     }
 
     static Response Parse(byte[] raw)
@@ -109,9 +130,10 @@ public static class BcHttps
         return o.ToArray();
     }
 
-    static int IndexOf(byte[] data, byte[] pat, int start = 0)
+    static int IndexOf(byte[] data, byte[] pat, int start = 0, int length = -1)
     {
-        for (int i = start; i <= data.Length - pat.Length; i++)
+        int end = length < 0 ? data.Length : length;
+        for (int i = start; i <= end - pat.Length; i++)
         {
             int j = 0;
             while (j < pat.Length && data[i + j] == pat[j]) j++;
