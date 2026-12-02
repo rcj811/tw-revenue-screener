@@ -134,6 +134,19 @@ if (!offlineOnly)
     var ds = new DataService(cache) { Log = s => Console.WriteLine("    log: " + s) };
     var ct = CancellationToken.None;
 
+    // 相容模式 TLS（BouncyCastle）直接測試
+    try
+    {
+        var r = await BcHttps.SendAsync("https://mopsov.twse.com.tw/nas/t21/sii/t21sc03_115_9_0.html", null, "Mozilla/5.0", TimeSpan.FromSeconds(90), ct);
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        var rows = MopsParser.ParseRevenue(Encoding.GetEncoding(950).GetString(r.Body), 2026, 9, "上市");
+        Check(r.Status == 200 && rows.Count > 900, "相容模式 TLS 下載 mopsov 營收頁", $"HTTP {r.Status}，{rows.Count} 家");
+        var r2 = await BcHttps.SendAsync("https://mopsov.twse.com.tw/mops/web/ajax_t163sb04", "encodeURIComponent=1&step=1&firstin=1&off=1&isQuery=Y&TYPEK=otc&year=115&season=02", "Mozilla/5.0", TimeSpan.FromSeconds(90), ct);
+        var eps = MopsParser.ParseEps(Encoding.UTF8.GetString(r2.Body), 2026, 2, "上櫃");
+        Check(r2.Status == 200 && eps.Count > 700, "相容模式 TLS POST 查詢 EPS", $"HTTP {r2.Status}，{eps.Count} 家");
+    }
+    catch (Exception ex) { Check(false, "相容模式 TLS", ex.ToString()); }
+
     var latest = await ds.FindLatestRevenueMonthAsync(ct);
     Check(latest != null, "找到最新營收月份", latest == null ? "" : $"{latest.Value.Year}/{latest.Value.Month}");
     if (latest != null)
@@ -152,6 +165,7 @@ if (!offlineOnly)
 
         var sw = Stopwatch.StartNew();
         var data = await ds.LoadAllAsync(14, 6, false, true, new Progress<ProgressInfo>(p => Console.WriteLine($"    {p.Done}/{p.Total} {p.Message}")), ct);
+        Console.WriteLine($"    mopsov 使用相容模式 TLS：{DataService.UsingFallbackTls("mopsov.twse.com.tw")}");
         Console.WriteLine($"    首次下載耗時 {sw.Elapsed.TotalSeconds:0} 秒；警告：{string.Join("；", data.Warnings)}");
         Check(data.AvailableMonths().Count >= 13, "下載 14 個月營收", $"{data.AvailableMonths().Count} 個月");
         var epsQ = data.Eps.Select(e => e.Year * 10 + e.Quarter).Distinct().OrderByDescending(x => x).ToList();

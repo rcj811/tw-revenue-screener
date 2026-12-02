@@ -33,9 +33,8 @@ public class DataService
             PooledConnectionLifetime = TimeSpan.FromMinutes(2),
             ConnectTimeout = TimeSpan.FromSeconds(20),
         };
-        h.SslOptions.EnabledSslProtocols = System.Security.Authentication.SslProtocols.Tls12;
         var c = new HttpClient(h) { Timeout = TimeSpan.FromSeconds(90) };
-        c.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36");
+        c.DefaultRequestHeaders.UserAgent.ParseAdd(UA);
         return c;
     }
 
@@ -270,27 +269,61 @@ public class DataService
 
     // ---------------- 工具 ----------------
 
+    const string UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
+    static readonly HashSet<string> BcHosts = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>此主機是否已改用 BouncyCastle TLS（Windows 內建 TLS 交握失敗時自動切換）</summary>
+    public static bool UsingFallbackTls(string host) { lock (BcHosts) return BcHosts.Contains(host); }
+
+    static bool IsTlsFailure(Exception ex)
+    {
+        for (var e = ex; e != null; e = e.InnerException)
+            if (e is System.Security.Authentication.AuthenticationException || e.Message.Contains("SSL") || e.Message.Contains("TLS")) return true;
+        return false;
+    }
+
     async Task<string?> GetStringAsync(string url, string? postForm, CancellationToken ct, Encoding? forceEnc = null)
     {
-        for (int attempt = 0; attempt < 3; attempt++)
+        var host = new Uri(url).Host;
+        for (int attempt = 0; attempt < 4; attempt++)
         {
             try
             {
-                using var req = new HttpRequestMessage(postForm == null ? HttpMethod.Get : HttpMethod.Post, url);
-                if (postForm != null)
-                    req.Content = new StringContent(postForm, Encoding.ASCII, "application/x-www-form-urlencoded");
-                using var resp = await Http.SendAsync(req, ct);
-                if (resp.StatusCode == HttpStatusCode.NotFound) return null;
-                if (!resp.IsSuccessStatusCode) throw new HttpRequestException($"HTTP {(int)resp.StatusCode}");
-                var bytes = await resp.Content.ReadAsByteArrayAsync(ct);
-                var enc = forceEnc ?? DetectEncoding(bytes, resp.Content.Headers.ContentType?.CharSet);
+                byte[] bytes; string? charset; int status;
+                if (UsingFallbackTls(host))
+                {
+                    var r = await BcHttps.SendAsync(url, postForm, UA, TimeSpan.FromSeconds(90), ct);
+                    status = r.Status; bytes = r.Body;
+                    r.Headers.TryGetValue("Content-Type", out var ctype);
+                    charset = ctype != null && ctype.Contains("charset=", StringComparison.OrdinalIgnoreCase) ? ctype[(ctype.IndexOf("charset=", StringComparison.OrdinalIgnoreCase) + 8)..] : null;
+                }
+                else
+                {
+                    using var req = new HttpRequestMessage(postForm == null ? HttpMethod.Get : HttpMethod.Post, url);
+                    if (postForm != null)
+                        req.Content = new StringContent(postForm, Encoding.ASCII, "application/x-www-form-urlencoded");
+                    using var resp = await Http.SendAsync(req, ct);
+                    status = (int)resp.StatusCode;
+                    bytes = await resp.Content.ReadAsByteArrayAsync(ct);
+                    charset = resp.Content.Headers.ContentType?.CharSet;
+                }
+                if (status == 404) return null;
+                if (status < 200 || status >= 300) throw new HttpRequestException($"HTTP {status}");
+                var enc = forceEnc ?? DetectEncoding(bytes, charset);
                 return enc.GetString(bytes);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
-                var inner = ex.InnerException == null ? "" : " → " + ex.InnerException.Message + (ex.InnerException.InnerException == null ? "" : " → " + ex.InnerException.InnerException.Message);
-                Log?.Invoke($"下載失敗({attempt + 1}/3) {url}：{ex.Message}{inner}");
+                if (!UsingFallbackTls(host) && IsTlsFailure(ex))
+                {
+                    lock (BcHosts) BcHosts.Add(host);
+                    Log?.Invoke($"{host} 的 Windows TLS 交握失敗，改用相容模式連線");
+                    attempt--; // 不算一次失敗，立刻用相容模式重試
+                    continue;
+                }
+                var inner = ex.InnerException == null ? "" : " → " + ex.InnerException.Message;
+                Log?.Invoke($"下載失敗({attempt + 1}/4) {url}：{ex.Message}{inner}");
                 await Task.Delay(3000 * (attempt + 1), ct);
             }
         }
