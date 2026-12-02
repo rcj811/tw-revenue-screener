@@ -19,7 +19,7 @@ public class DetailForm : Form
     {
         Text = $"{s.Code} {s.Name}　{s.Market}／{s.Industry}";
         Font = new Font("Microsoft JhengHei UI", 9.5f);
-        Width = 1150; Height = 820;
+        Width = 1250; Height = 850;
         StartPosition = FormStartPosition.CenterParent;
 
         var summary = new Label
@@ -68,8 +68,8 @@ public class DetailForm : Form
         EpsRows = epsGrid.Rows.Count;
 
         var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 2 };
-        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 62));
-        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 38));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 56));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 44));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 55));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 45));
         layout.Controls.Add(revChart, 0, 0);
@@ -88,7 +88,7 @@ public class DetailForm : Form
         var g = new DataGridView
         {
             Dock = DockStyle.Fill, ReadOnly = true, AllowUserToAddRows = false, RowHeadersVisible = false,
-            AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill, BackgroundColor = SystemColors.Window,
+            AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.AllCells, BackgroundColor = SystemColors.Window,
             SelectionMode = DataGridViewSelectionMode.FullRowSelect,
         };
         g.CellFormatting += (_, e) =>
