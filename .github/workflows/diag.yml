@@ -4,22 +4,28 @@ on:
   push:
     paths: ['.github/workflows/diag.yml']
 jobs:
-  diag:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          set +e
+          for i in 1 2 3 4 5 6 7 8; do echo | timeout 20 openssl s_client -connect mopsov.twse.com.tw:443 -servername mopsov.twse.com.tw 2>/dev/null | grep -E "Protocol|Cipher is|Server public key" | tr '\n' ' '; echo; done
+          echo "--- tls1.2 only ---"
+          for i in 1 2 3 4 5 6; do echo | timeout 20 openssl s_client -tls1_2 -connect mopsov.twse.com.tw:443 -servername mopsov.twse.com.tw 2>/dev/null | grep -E "Cipher is" ; done
+          echo "--- nmap ---"
+          sudo apt-get install -y nmap > /dev/null 2>&1; nmap --script ssl-enum-ciphers -p 443 mopsov.twse.com.tw | head -60
+          exit 0
+  windows:
     runs-on: windows-latest
     steps:
-      - name: curl (schannel) sequential
-        shell: bash
+      - shell: bash
         run: |
           set +e
-          for m in 10 9 8; do
-            curl -s -m 40 -o /dev/null -w "curl $m: %{http_code} %{size_download} %{ssl_verify_result}\n" https://mopsov.twse.com.tw/nas/t21/sii/t21sc03_115_${m}_0.html || echo "curl $m failed $?"
-          done
-          curl -sv -m 30 -o /dev/null https://mopsov.twse.com.tw/nas/t21/sii/t21sc03_115_7_0.html 2>&1 | grep -i "ssl\|tls\|certif\|error" | head -20
+          ok=0; for i in $(seq 1 10); do c=$(curl -s -m 30 -o /dev/null -w "%{http_code}" https://mopsov.twse.com.tw/nas/t21/sii/t21sc03_115_9_1.html); echo -n "$c "; [ "$c" == "200" ] && ok=$((ok+1)); done; echo; echo "default ok=$ok/10"
+          ok=0; for i in $(seq 1 10); do c=$(curl -s --tls-max 1.2 -m 30 -o /dev/null -w "%{http_code}" https://mopsov.twse.com.tw/nas/t21/sii/t21sc03_115_9_1.html); echo -n "$c "; [ "$c" == "200" ] && ok=$((ok+1)); done; echo; echo "tls1.2 ok=$ok/10"
+          ok=0; for i in $(seq 1 10); do c=$(curl -s --tlsv1.3 -m 30 -o /dev/null -w "%{http_code}" https://mopsov.twse.com.tw/nas/t21/sii/t21sc03_115_9_1.html); echo -n "$c "; [ "$c" == "200" ] && ok=$((ok+1)); done; echo; echo "tls1.3 ok=$ok/10"
           exit 0
-      - name: PowerShell Invoke-WebRequest
-        shell: pwsh
+      - shell: pwsh
         run: |
-          foreach ($m in 10,9) {
-            try { $r = Invoke-WebRequest -Uri "https://mopsov.twse.com.tw/nas/t21/sii/t21sc03_115_${m}_0.html" -UseBasicParsing -TimeoutSec 40; Write-Host "iwr $m $($r.StatusCode) $($r.RawContentLength)" }
-            catch { Write-Host "iwr $m failed: $($_.Exception.Message) | $($_.Exception.InnerException.Message)" }
-          }
+          Get-TlsCipherSuite | Select-Object -ExpandProperty Name | Out-String | Write-Host
+          (Get-CimInstance Win32_OperatingSystem).Caption
