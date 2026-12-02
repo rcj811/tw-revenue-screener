@@ -1,0 +1,123 @@
+using System;
+using System.Collections.Generic;
+
+namespace TwScreener.Core;
+
+/// <summary>單一公司單月營收（金額單位：千元）</summary>
+public class MonthlyRevenue
+{
+    public string Code { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Market { get; set; } = "";   // 上市 / 上櫃
+    public string Industry { get; set; } = "";
+    public int Year { get; set; }               // 西元年
+    public int Month { get; set; }
+    public decimal Revenue { get; set; }
+    public decimal? PrevMonthRevenue { get; set; }
+    public decimal? LastYearRevenue { get; set; }
+    public decimal? MoM { get; set; }           // %
+    public decimal? YoY { get; set; }           // %
+    public decimal? CumRevenue { get; set; }
+    public decimal? CumLastYear { get; set; }
+    public decimal? CumYoY { get; set; }        // %
+    public string Note { get; set; } = "";
+
+    public int Key => Year * 100 + Month;
+}
+
+/// <summary>單一公司某季「累計」基本每股盈餘（年初至該季）</summary>
+public class QuarterEps
+{
+    public string Code { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Market { get; set; } = "";
+    public int Year { get; set; }   // 西元年
+    public int Quarter { get; set; }
+    public decimal CumEps { get; set; }
+}
+
+/// <summary>篩選結果的一列</summary>
+public class StockMetrics
+{
+    public string Code { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Market { get; set; } = "";
+    public string Industry { get; set; } = "";
+    public int DataMonth { get; set; }               // yyyyMM
+
+    public decimal Revenue { get; set; }             // 千元
+    public decimal? MoM { get; set; }
+    public decimal? YoY { get; set; }
+    public decimal? CumYoY { get; set; }
+    public decimal? Avg3YoY { get; set; }
+    public int YoYPositiveStreak { get; set; }       // 連續年增(>0)月數
+    public int MoMStreak { get; set; }               // 營收連續月增月數
+    public decimal? PrevYoY { get; set; }            // 上月年增率
+    public int HighMonths { get; set; }              // 創幾個月新高(含當月)，例如 24 表示近 24 個月最高
+    public decimal? Ttm12YoY { get; set; }           // 近12月營收年增率
+
+    public string? EpsQuarterLabel { get; set; }     // 例如 2026Q3
+    public decimal? QEps { get; set; }               // 單季 EPS
+    public decimal? QEpsYoY { get; set; }            // 單季 EPS 年增率%
+    public decimal? QEpsQoQ { get; set; }            // 單季 EPS 季增率%
+    public decimal? Eps4Q { get; set; }              // 近四季 EPS
+    public decimal? Eps4QYoY { get; set; }           // 近四季 EPS 年增率%
+    public int EpsYoYStreak { get; set; }            // 單季 EPS 連續年增季數
+    public int? LastFullYear { get; set; }
+    public decimal? YearEps { get; set; }            // 最近完整年度 EPS
+    public decimal? YearEpsGrowth { get; set; }      // 年度 EPS 成長率%
+
+    // 股價（最新交易日）
+    public decimal? Close { get; set; }
+    public decimal? PE { get; set; }
+    public decimal? Yield { get; set; }
+    public decimal? PB { get; set; }
+    public decimal? PEG { get; set; }                // 本益比 / 近四季EPS年增率
+
+    // 虧轉盈旗標（基期 ≤ 0 且本期 > 0，成長率無法計算）
+    public bool QEpsYoYTurn { get; set; }
+    public bool QEpsQoQTurn { get; set; }
+    public bool Eps4QYoYTurn { get; set; }
+    public bool YearEpsTurn { get; set; }
+
+    // 給明細視窗用
+    public List<MonthlyRevenue> RevenueHistory { get; set; } = new();
+    public List<(int Year, int Quarter, decimal Eps)> QuarterEpsHistory { get; set; } = new();
+}
+
+public class ScreenCriteria
+{
+    public int Market { get; set; } = 0; // 0 全部 1 上市 2 上櫃
+    public string IndustryKeyword { get; set; } = "";
+    public string CodeOrNameKeyword { get; set; } = "";
+
+    public bool UseYoY { get; set; } = true;       public decimal YoYMin { get; set; } = 20;
+    public bool UseMoM { get; set; }               public decimal MoMMin { get; set; } = 0;
+    public bool UseCumYoY { get; set; }            public decimal CumYoYMin { get; set; } = 10;
+    public bool UseStreak { get; set; } = true;    public int StreakMonths { get; set; } = 3; public decimal StreakYoYMin { get; set; } = 10;
+    public bool UseAvg3 { get; set; }              public decimal Avg3Min { get; set; } = 15; public int AvgMonths { get; set; } = 3;
+    public bool UseMoMStreak { get; set; }         public int MoMStreakMonths { get; set; } = 2;  // 營收連續 N 個月月增
+    public bool UseYoYAccel { get; set; }          // 年增率較上月提高（成長加速）
+    public bool UseHigh { get; set; }              public int HighMonths { get; set; } = 12;
+    public bool UseTtm { get; set; }               public decimal TtmMin { get; set; } = 10;
+    public bool UseRevenueMin { get; set; }        public decimal RevenueMinYi { get; set; } = 1; // 億元
+
+    public bool UseQEps { get; set; }              public decimal QEpsMin { get; set; } = 0.5m;
+    public bool UseQEpsYoY { get; set; }           public decimal QEpsYoYMin { get; set; } = 20;
+    public bool UseQEpsQoQ { get; set; }           public decimal QEpsQoQMin { get; set; } = 0;
+    public bool UseEps4Q { get; set; }             public decimal Eps4QMin { get; set; } = 2;
+    public bool UseEps4QYoY { get; set; }          public decimal Eps4QYoYMin { get; set; } = 20;
+    public bool UseEpsStreak { get; set; }         public int EpsStreakQuarters { get; set; } = 2;
+    public bool UseYearEpsGrowth { get; set; }     public decimal YearEpsGrowthMin { get; set; } = 20;
+
+    public bool UsePeMax { get; set; }             public decimal PeMax { get; set; } = 25;
+    public bool UsePegMax { get; set; }            public decimal PegMax { get; set; } = 1;
+    public bool UseYieldMin { get; set; }          public decimal YieldMin { get; set; } = 3;
+    public bool UsePriceMax { get; set; }          public decimal PriceMax { get; set; } = 100;
+
+    /// <summary>只看自選股</summary>
+    public bool WatchlistOnly { get; set; }
+
+    /// <summary>基期為負或 0、本期為正（虧轉盈）時，成長率條件視為符合</summary>
+    public bool TurnaroundCountsAsGrowth { get; set; } = true;
+}

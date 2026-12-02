@@ -1,0 +1,63 @@
+name: build
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['.github/workflows/probe.yml', '**.md']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Self-test (offline logic)
+        run: dotnet run -c Release --project src/Cli -- --offline
+
+      - name: Publish Windows app
+        if: hashFiles('src/App/App.csproj') != ''
+        run: |
+          dotnet publish src/App/App.csproj -c Release -r win-x64 --self-contained true \
+            -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true \
+            -p:EnableCompressionInSingleFile=true -o out
+          ls -la out
+          mkdir -p dist
+          cp out/TwRevenueScreener.exe dist/
+          cp README.md dist/ 2>/dev/null || true
+          cd dist && 7z a ../TwRevenueScreener-win-x64.zip . > /dev/null
+
+      - name: Upload artifact
+        if: hashFiles('src/App/App.csproj') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: TwRevenueScreener-win-x64
+          path: dist/
+
+      - name: Self-test (real data from MOPS / TWSE / TPEx)
+        run: dotnet run -c Release --project src/Cli 2>&1 | tee selftest.log
+
+      - name: App smoke test (start, load cache, screen, close)
+        if: hashFiles('src/App/App.csproj') != ''
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath out/TwRevenueScreener.exe -ArgumentList '--smoketest' -PassThru -Wait
+          Write-Host "exit code: $($p.ExitCode)"
+          if (Test-Path "$env:LOCALAPPDATA/TwRevenueScreener/smoketest.log") { Get-Content "$env:LOCALAPPDATA/TwRevenueScreener/smoketest.log" -Encoding utf8 }
+          if ($p.ExitCode -ne 0) { exit 1 }
+
+      - name: Publish release (latest)
+        if: hashFiles('src/App/App.csproj') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest -y --cleanup-tag 2>/dev/null || true
+          gh release create latest TwRevenueScreener-win-x64.zip selftest.log \
+            --title "最新版 (build ${{ github.run_number }})" \
+            --notes "自動編譯。下載 TwRevenueScreener-win-x64.zip，解壓縮後執行 TwRevenueScreener.exe。selftest.log 為真實資料自動測試紀錄。"

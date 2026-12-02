@@ -1,0 +1,335 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace TwScreener.Core;
+
+public record ProgressInfo(int Done, int Total, string Message);
+
+/// <summary>負責下載公開資訊觀測站資料並快取到本機</summary>
+public class DataService
+{
+    public string CacheDir { get; }
+    public Action<string>? Log { get; set; }
+
+    static readonly HttpClient Http = CreateClient();
+    static readonly JsonSerializerOptions JsonOpt = new() { WriteIndented = false };
+    const string MopsHost = "https://mopsov.twse.com.tw";
+
+    static HttpClient CreateClient()
+    {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        var h = new HttpClientHandler { AutomaticDecompression = DecompressionMethods.All };
+        var c = new HttpClient(h) { Timeout = TimeSpan.FromSeconds(90) };
+        c.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36");
+        return c;
+    }
+
+    public DataService(string? cacheDir = null)
+    {
+        CacheDir = cacheDir ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TwRevenueScreener", "cache");
+        Directory.CreateDirectory(CacheDir);
+    }
+
+    static readonly (string Folder, string Market)[] Markets = { ("sii", "上市"), ("otc", "上櫃") };
+
+    // ---------------- 月營收 ----------------
+
+    string RevFile(int y, int m) => Path.Combine(CacheDir, $"rev_{y}{m:00}.json");
+
+    /// <summary>某月份全部上市櫃營收（含國內 _0 與國外/KY _1 公司）。回傳 null 表示尚未公布或下載失敗。</summary>
+    public async Task<List<MonthlyRevenue>?> GetRevenueMonthAsync(int year, int month, bool forceRefresh, CancellationToken ct)
+    {
+        var file = RevFile(year, month);
+        if (!forceRefresh && File.Exists(file) && !IsStale(file, year, month))
+            return Load<List<MonthlyRevenue>>(file);
+
+        var all = new List<MonthlyRevenue>();
+        int roc = year - 1911;
+        foreach (var (folder, market) in Markets)
+        {
+            foreach (var kind in new[] { 0, 1 })
+            {
+                var url = $"{MopsHost}/nas/t21/{folder}/t21sc03_{roc}_{month}_{kind}.html";
+                var html = await GetStringAsync(url, null, ct);
+                if (html == null) continue;
+                all.AddRange(MopsParser.ParseRevenue(html, year, month, market));
+            }
+        }
+        // 主要來源失敗時，最新月份改用證交所/櫃買 OpenAPI
+        if (all.Count == 0) all = await GetRevenueFromOpenApiAsync(year, month, ct);
+        if (all.Count == 0) return File.Exists(file) ? Load<List<MonthlyRevenue>>(file) : null;
+        all = all.GroupBy(r => r.Code).Select(g => g.First()).ToList();
+        Save(file, all);
+        return all;
+    }
+
+    /// <summary>最近 2 個月的資料可能還有公司陸續申報，快取超過 6 小時就重抓</summary>
+    static bool IsStale(string file, int year, int month)
+    {
+        var now = DateTime.Now;
+        int ageMonths = (now.Year * 12 + now.Month) - (year * 12 + month);
+        if (ageMonths > 2) return false;
+        return DateTime.Now - File.GetLastWriteTime(file) > TimeSpan.FromHours(6);
+    }
+
+    async Task<List<MonthlyRevenue>> GetRevenueFromOpenApiAsync(int year, int month, CancellationToken ct)
+    {
+        var list = new List<MonthlyRevenue>();
+        var srcs = new[] { ("https://openapi.twse.com.tw/v1/opendata/t187ap05_L", "上市"), ("https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap05_O", "上櫃") };
+        string want = $"{year - 1911}{month:00}";
+        foreach (var (url, market) in srcs)
+        {
+            var json = await GetStringAsync(url, null, ct, Encoding.UTF8);
+            if (json == null) continue;
+            try
+            {
+                using var doc = JsonDocument.Parse(json);
+                foreach (var e in doc.RootElement.EnumerateArray())
+                {
+                    if (Str(e, "資料年月") != want) continue;
+                    var rev = MopsParser.Num(Str(e, "營業收入-當月營收"));
+                    if (rev == null) continue;
+                    list.Add(new MonthlyRevenue
+                    {
+                        Code = Str(e, "公司代號").Trim(), Name = Str(e, "公司名稱").Trim(), Market = market,
+                        Industry = Str(e, "產業別"), Year = year, Month = month, Revenue = rev.Value,
+                        PrevMonthRevenue = MopsParser.Num(Str(e, "營業收入-上月營收")),
+                        LastYearRevenue = MopsParser.Num(Str(e, "營業收入-去年當月營收")),
+                        MoM = R2(MopsParser.Num(Str(e, "營業收入-上月比較增減(%)"))),
+                        YoY = R2(MopsParser.Num(Str(e, "營業收入-去年同月增減(%)"))),
+                        CumRevenue = MopsParser.Num(Str(e, "累計營業收入-當月累計營收")),
+                        CumLastYear = MopsParser.Num(Str(e, "累計營業收入-去年累計營收")),
+                        CumYoY = R2(MopsParser.Num(Str(e, "累計營業收入-前期比較增減(%)"))),
+                        Note = Str(e, "備註"),
+                    });
+                }
+            }
+            catch (Exception ex) { Log?.Invoke($"OpenAPI 解析失敗：{ex.Message}"); }
+        }
+        return list;
+    }
+
+    static decimal? R2(decimal? d) => d == null ? null : Math.Round(d.Value, 2);
+
+    static string Str(JsonElement e, string name) =>
+        e.TryGetProperty(name, out var v) ? (v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : v.ToString()) : "";
+
+    /// <summary>找出最新已公布營收的月份（從本月往回找）</summary>
+    public async Task<(int Year, int Month)?> FindLatestRevenueMonthAsync(CancellationToken ct)
+    {
+        var d = DateTime.Today.AddMonths(-1);
+        for (int i = 0; i < 4; i++, d = d.AddMonths(-1))
+        {
+            var data = await GetRevenueMonthAsync(d.Year, d.Month, false, ct);
+            if (data != null && data.Count > 1500) return (d.Year, d.Month);
+        }
+        return null;
+    }
+
+    // ---------------- EPS ----------------
+
+    string EpsFile(int y, int q) => Path.Combine(CacheDir, $"eps_{y}Q{q}.json");
+
+    public async Task<List<QuarterEps>?> GetEpsQuarterAsync(int year, int quarter, bool forceRefresh, CancellationToken ct)
+    {
+        var file = EpsFile(year, quarter);
+        if (!forceRefresh && File.Exists(file) && !IsEpsStale(file, year, quarter))
+            return Load<List<QuarterEps>>(file);
+
+        var all = new List<QuarterEps>();
+        foreach (var (folder, market) in Markets)
+        {
+            var form = $"encodeURIComponent=1&step=1&firstin=1&off=1&isQuery=Y&TYPEK={folder}&year={year - 1911}&season={quarter:00}";
+            string? html = null;
+            for (int attempt = 0; attempt < 4; attempt++)
+            {
+                html = await GetStringAsync($"{MopsHost}/mops/web/ajax_t163sb04", form, ct, Encoding.UTF8);
+                if (html != null && (html.Contains("頻繁") || html.Contains("Overrun") || html.Contains("過量")))
+                {
+                    Log?.Invoke("公開資訊觀測站要求放慢查詢速度，等待後重試…");
+                    await Task.Delay(8000 * (attempt + 1), ct);
+                    continue;
+                }
+                break;
+            }
+            if (html != null) all.AddRange(MopsParser.ParseEps(html, year, quarter, market));
+            await Task.Delay(2500, ct); // 避免被公開資訊觀測站封鎖
+        }
+        if (all.Count == 0) return File.Exists(file) ? Load<List<QuarterEps>>(file) : null;
+        Save(file, all);
+        return all;
+    }
+
+    /// <summary>最近兩季的財報可能還有公司陸續公布，快取超過 12 小時就重抓</summary>
+    static bool IsEpsStale(string file, int year, int quarter)
+    {
+        var qEnd = new DateTime(year, quarter * 3, 1).AddMonths(1);
+        if ((DateTime.Today - qEnd).TotalDays > 160) return false;
+        return DateTime.Now - File.GetLastWriteTime(file) > TimeSpan.FromHours(12);
+    }
+
+    /// <summary>可能已公布的季別（由新到舊）</summary>
+    public static List<(int Y, int Q)> CandidateQuarters(int count)
+    {
+        var list = new List<(int, int)>();
+        var t = DateTime.Today;
+        int y = t.Year, q = (t.Month - 1) / 3 + 1; // 本季（尚未公布），從本季開始往回列
+        for (int i = 0; i < count; i++)
+        {
+            list.Add((y, q));
+            q--; if (q == 0) { q = 4; y--; }
+        }
+        return list;
+    }
+
+    // ---------------- 股價 / 本益比 ----------------
+
+    public async Task<Dictionary<string, PriceInfo>> GetPricesAsync(bool forceRefresh, CancellationToken ct)
+    {
+        var file = Path.Combine(CacheDir, "price_latest.json");
+        if (!forceRefresh && File.Exists(file) && DateTime.Now - File.GetLastWriteTime(file) < TimeSpan.FromHours(4))
+            return Load<Dictionary<string, PriceInfo>>(file) ?? new();
+        var dict = new Dictionary<string, PriceInfo>();
+        try { await PriceSource.FillAsync(dict, u => GetStringAsync(u, null, ct, Encoding.UTF8)); }
+        catch (Exception ex) { Log?.Invoke("股價下載失敗：" + ex.Message); }
+        if (dict.Count > 0) Save(file, dict);
+        else if (File.Exists(file)) return Load<Dictionary<string, PriceInfo>>(file) ?? new();
+        return dict;
+    }
+
+    // ---------------- 整批更新 ----------------
+
+    /// <summary>下載（或從快取讀取）指定月數的營收與 EPS</summary>
+    public async Task<LoadedData> LoadAllAsync(int months, int epsQuarters, bool forceRefresh, bool withPrice,
+        IProgress<ProgressInfo>? progress, CancellationToken ct)
+    {
+        var data = new LoadedData();
+        var latest = await FindLatestRevenueMonthAsync(ct);
+        if (latest == null) throw new Exception("找不到已公布的月營收資料，請確認網路連線。");
+        var (ly, lm) = latest.Value;
+        data.LatestRevenueMonth = ly * 100 + lm;
+
+        var monthsList = new List<(int Y, int M)>();
+        var d = new DateTime(ly, lm, 1);
+        for (int i = 0; i < months; i++, d = d.AddMonths(-1)) monthsList.Add((d.Year, d.Month));
+        var quarters = CandidateQuarters(epsQuarters + 2);
+        int total = monthsList.Count + quarters.Count + (withPrice ? 1 : 0), done = 0;
+
+        // 營收：同時 3 個連線
+        using var sem = new SemaphoreSlim(3);
+        var tasks = monthsList.Select(async ym =>
+        {
+            await sem.WaitAsync(ct);
+            try
+            {
+                var list = await GetRevenueMonthAsync(ym.Y, ym.M, forceRefresh, ct);
+                lock (data)
+                {
+                    if (list != null) data.Revenues.AddRange(list);
+                    else data.Warnings.Add($"{ym.Y}/{ym.M:00} 營收下載失敗");
+                    done++;
+                    progress?.Report(new ProgressInfo(done, total, $"營收 {ym.Y}/{ym.M:00}（{list?.Count ?? 0} 家）"));
+                }
+            }
+            finally { sem.Release(); }
+        }).ToList();
+        await Task.WhenAll(tasks);
+
+        foreach (var (y, q) in quarters)
+        {
+            ct.ThrowIfCancellationRequested();
+            var list = await GetEpsQuarterAsync(y, q, forceRefresh, ct);
+            if (list != null) data.Eps.AddRange(list);
+            done++;
+            progress?.Report(new ProgressInfo(done, total, $"EPS {y}Q{q}（{list?.Count ?? 0} 家）"));
+        }
+
+        if (withPrice)
+        {
+            data.Prices = await GetPricesAsync(forceRefresh, ct);
+            done++;
+            progress?.Report(new ProgressInfo(done, total, $"股價／本益比（{data.Prices.Count} 檔）"));
+        }
+        return data;
+    }
+
+    // ---------------- 工具 ----------------
+
+    async Task<string?> GetStringAsync(string url, string? postForm, CancellationToken ct, Encoding? forceEnc = null)
+    {
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                using var req = new HttpRequestMessage(postForm == null ? HttpMethod.Get : HttpMethod.Post, url);
+                if (postForm != null)
+                    req.Content = new StringContent(postForm, Encoding.ASCII, "application/x-www-form-urlencoded");
+                using var resp = await Http.SendAsync(req, ct);
+                if (resp.StatusCode == HttpStatusCode.NotFound) return null;
+                if (!resp.IsSuccessStatusCode) throw new HttpRequestException($"HTTP {(int)resp.StatusCode}");
+                var bytes = await resp.Content.ReadAsByteArrayAsync(ct);
+                var enc = forceEnc ?? DetectEncoding(bytes, resp.Content.Headers.ContentType?.CharSet);
+                return enc.GetString(bytes);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception ex)
+            {
+                Log?.Invoke($"下載失敗({attempt + 1}/3) {url}：{ex.Message}");
+                await Task.Delay(2000 * (attempt + 1), ct);
+            }
+        }
+        return null;
+    }
+
+    static Encoding DetectEncoding(byte[] bytes, string? headerCharset)
+    {
+        var head = Encoding.ASCII.GetString(bytes, 0, Math.Min(bytes.Length, 1024)).ToLowerInvariant();
+        if (head.Contains("charset=big5") || head.Contains("charset='big5") || (headerCharset?.ToLowerInvariant().Contains("big5") ?? false))
+            return Encoding.GetEncoding(950);
+        return Encoding.UTF8;
+    }
+
+    static T? Load<T>(string file)
+    {
+        try { return JsonSerializer.Deserialize<T>(File.ReadAllText(file, Encoding.UTF8), JsonOpt); }
+        catch { return default; }
+    }
+
+    static void Save<T>(string file, T obj)
+    {
+        var tmp = file + ".tmp";
+        File.WriteAllText(tmp, JsonSerializer.Serialize(obj, JsonOpt), Encoding.UTF8);
+        File.Move(tmp, file, true);
+    }
+}
+
+public class LoadedData
+{
+    public int LatestRevenueMonth { get; set; }
+    public List<MonthlyRevenue> Revenues { get; } = new();
+    public List<QuarterEps> Eps { get; } = new();
+    public Dictionary<string, PriceInfo> Prices { get; set; } = new();
+    public List<string> Warnings { get; } = new();
+
+    public Dictionary<string, List<MonthlyRevenue>> RevenueByCode() =>
+        Revenues.GroupBy(r => r.Code).ToDictionary(g => g.Key, g => g.GroupBy(r => r.Key).Select(x => x.First()).OrderBy(r => r.Key).ToList());
+
+    public Dictionary<string, Dictionary<(int Y, int Q), decimal>> EpsByCode() =>
+        Eps.GroupBy(e => e.Code).ToDictionary(g => g.Key, g =>
+        {
+            var d = new Dictionary<(int, int), decimal>();
+            foreach (var e in g) d[(e.Year, e.Quarter)] = e.CumEps;
+            return d;
+        });
+
+    /// <summary>資料中有營收的月份（新到舊）</summary>
+    public List<int> AvailableMonths() => Revenues.Select(r => r.Key).Distinct().OrderByDescending(k => k).ToList();
+}
