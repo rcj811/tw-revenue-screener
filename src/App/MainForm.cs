@@ -1,0 +1,645 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using TwScreener.Core;
+
+namespace TwScreener.App;
+
+public class MainForm : Form
+{
+    readonly bool smoke;
+    public int ExitCode { get; private set; }
+
+    readonly AppSettings settings = AppSettings.Load();
+    ScreenCriteria crit;
+    readonly DataService ds = new();
+    LoadedData? data;
+    Dictionary<string, List<MonthlyRevenue>> revByCode = new();
+    Dictionary<string, Dictionary<(int Y, int Q), decimal>> epsByCode = new();
+    List<StockMetrics> allMetrics = new();
+    List<StockMetrics> shown = new();
+    HashSet<string> watch;
+    CancellationTokenSource? cts;
+    bool loadingUi;
+
+    // 控制項
+    readonly Button btnUpdate = new() { Text = "更新資料", AutoSize = true };
+    readonly CheckBox chkForce = new() { Text = "強制重新下載", AutoSize = true };
+    readonly NumericUpDown numHistory = new() { Minimum = 13, Maximum = 72, Width = 50 };
+    readonly CheckBox chkPrice = new() { Text = "含股價/本益比", AutoSize = true };
+    readonly ComboBox cboMonth = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 95 };
+    readonly ComboBox cboPreset = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 300 };
+    readonly Button btnApplyPreset = new() { Text = "套用策略", AutoSize = true };
+    readonly Button btnSavePreset = new() { Text = "另存策略", AutoSize = true };
+    readonly Button btnDelPreset = new() { Text = "刪除策略", AutoSize = true };
+    readonly Button btnReset = new() { Text = "清除條件", AutoSize = true };
+    readonly ComboBox cboSort = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 140 };
+    readonly CheckBox chkDesc = new() { Text = "由大到小", AutoSize = true, Checked = true };
+    readonly NumericUpDown numTop = new() { Minimum = 0, Maximum = 5000, Width = 60 };
+    readonly Button btnExport = new() { Text = "匯出 CSV", AutoSize = true };
+    readonly Button btnHelp = new() { Text = "說明", AutoSize = true };
+    readonly DataGridView grid = new();
+    readonly ToolStripStatusLabel lblStatus = new() { Spring = true, TextAlign = ContentAlignment.MiddleLeft };
+    readonly ToolStripProgressBar progress = new() { Width = 200, Visible = false };
+    readonly ToolStripStatusLabel lblCount = new();
+    readonly TextBox txtLog = new() { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill };
+    readonly FlowLayoutPanel critPanel = new() { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, Padding = new Padding(4) };
+
+    readonly List<Action> loaders = new();
+    readonly List<Action> savers = new();
+
+    public MainForm(bool smokeTest)
+    {
+        smoke = smokeTest;
+        crit = Clone(settings.Current);
+        watch = new HashSet<string>(settings.Watchlist);
+        Text = "台股營收成長選股 v1.0";
+        Font = new Font("Microsoft JhengHei UI", 9.5f);
+        Width = 1500; Height = 900;
+        StartPosition = FormStartPosition.CenterScreen;
+        BuildUi();
+        LoadCriteriaToUi();
+        Shown += async (_, _) => { if (smoke) await RunSmokeTest(); else await UpdateDataAsync(); };
+        FormClosing += (_, _) => { cts?.Cancel(); SaveSettings(); };
+    }
+
+    // ================= UI 建立 =================
+
+    void BuildUi()
+    {
+        var top = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(4), WrapContents = true };
+        Control L(string t) => new Label { Text = t, AutoSize = true, Padding = new Padding(0, 7, 0, 0) };
+        Control Sep() => new Label { Text = "｜", AutoSize = true, Padding = new Padding(0, 7, 0, 0), ForeColor = Color.Gray };
+        numHistory.Value = Math.Clamp(settings.HistoryMonths, 13, 72);
+        chkPrice.Checked = settings.DownloadPrices;
+        top.Controls.AddRange(new Control[] {
+            btnUpdate, chkForce, L("歷史月數"), numHistory, chkPrice, Sep(),
+            L("篩選月份"), cboMonth, Sep(),
+            L("策略"), cboPreset, btnApplyPreset, btnSavePreset, btnDelPreset, btnReset, Sep(),
+            L("排序"), cboSort, chkDesc, L("前"), numTop, L("名(0=全部)"), Sep(), btnExport, btnHelp });
+
+        var status = new StatusStrip();
+        status.Items.AddRange(new ToolStripItem[] { lblStatus, progress, lblCount });
+
+        // 左：條件；右：結果 + 紀錄
+        var split = new SplitContainer { Dock = DockStyle.Fill, FixedPanel = FixedPanel.Panel1 };
+        var leftBox = new GroupBox { Text = "篩選條件（勾選即生效，結果即時更新）", Dock = DockStyle.Fill };
+        leftBox.Controls.Add(critPanel);
+        split.Panel1.Controls.Add(leftBox);
+
+        var rightSplit = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Horizontal };
+        SetupGrid();
+        rightSplit.Panel1.Controls.Add(grid);
+        var logBox = new GroupBox { Text = "下載紀錄", Dock = DockStyle.Fill };
+        logBox.Controls.Add(txtLog);
+        rightSplit.Panel2.Controls.Add(logBox);
+        split.Panel2.Controls.Add(rightSplit);
+
+        Controls.Add(split);
+        Controls.Add(top);
+        Controls.Add(status);
+        Load += (_, _) =>
+        {
+            try { split.SplitterDistance = 430; rightSplit.SplitterDistance = Math.Max(200, rightSplit.Height - 130); } catch { }
+        };
+
+        BuildCriteriaPanel();
+        RefreshPresetCombo();
+
+        foreach (var c in CsvExporter.Columns) cboSort.Items.Add(new SortItem(c.Key, c.Header));
+        cboSort.SelectedIndex = Math.Max(0, CsvExporter.Columns.FindIndex(c => c.Key == settings.SortColumn));
+        chkDesc.Checked = settings.SortDescending;
+
+        btnUpdate.Click += async (_, _) => await UpdateDataAsync();
+        cboMonth.SelectedIndexChanged += (_, _) => RecomputeMetrics();
+        btnApplyPreset.Click += (_, _) => ApplyPreset();
+        cboPreset.SelectionChangeCommitted += (_, _) => ApplyPreset();
+        btnSavePreset.Click += (_, _) => SavePreset();
+        btnDelPreset.Click += (_, _) => DeletePreset();
+        btnReset.Click += (_, _) => { crit = new ScreenCriteria { UseYoY = false, UseStreak = false }; LoadCriteriaToUi(); ApplyFilter(); };
+        cboSort.SelectedIndexChanged += (_, _) => ApplyFilter();
+        chkDesc.CheckedChanged += (_, _) => ApplyFilter();
+        numTop.ValueChanged += (_, _) => ApplyFilter();
+        btnExport.Click += (_, _) => ExportCsv();
+        btnHelp.Click += (_, _) => ShowHelp();
+    }
+
+    record SortItem(string Key, string Header) { public override string ToString() => Header; }
+
+    // ---- 條件面板 ----
+
+    record NumSpec(string Prefix, string Suffix, decimal Min, decimal Max, int Decimals, Func<decimal> Get, Action<decimal> Set);
+
+    static NumSpec N(string pre, string suf, decimal min, decimal max, int dec, Func<decimal> get, Action<decimal> set) => new(pre, suf, min, max, dec, get, set);
+
+    void Header(string text)
+    {
+        critPanel.Controls.Add(new Label { Text = text, AutoSize = true, Font = new Font(Font, FontStyle.Bold), ForeColor = Color.DarkBlue, Margin = new Padding(0, 10, 0, 2) });
+    }
+
+    void Row(string label, Func<bool> getUse, Action<bool> setUse, params NumSpec[] nums)
+    {
+        var row = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0) };
+        var chk = new CheckBox { Text = label, AutoSize = true, Margin = new Padding(3, 5, 0, 0) };
+        row.Controls.Add(chk);
+        loaders.Add(() => chk.Checked = getUse());
+        savers.Add(() => setUse(chk.Checked));
+        chk.CheckedChanged += (_, _) => OnCriteriaChanged();
+        foreach (var n in nums)
+        {
+            if (n.Prefix.Length > 0) row.Controls.Add(new Label { Text = n.Prefix, AutoSize = true, Margin = new Padding(0, 7, 0, 0) });
+            var num = new NumericUpDown { Minimum = n.Min, Maximum = n.Max, DecimalPlaces = n.Decimals, Width = 62, Increment = n.Decimals > 0 ? 0.1m : 1 };
+            row.Controls.Add(num);
+            if (n.Suffix.Length > 0) row.Controls.Add(new Label { Text = n.Suffix, AutoSize = true, Margin = new Padding(0, 7, 0, 0) });
+            loaders.Add(() => num.Value = Math.Clamp(n.Get(), n.Min, n.Max));
+            savers.Add(() => n.Set(num.Value));
+            num.ValueChanged += (_, _) => { if (!loadingUi && !chk.Checked) { loadingUi = true; chk.Checked = true; loadingUi = false; } OnCriteriaChanged(); };
+        }
+        critPanel.Controls.Add(row);
+    }
+
+    void BuildCriteriaPanel()
+    {
+        Header("■ 基本");
+        var basic = new TableLayoutPanel { ColumnCount = 2, AutoSize = true };
+        var cboMarket = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 120 };
+        cboMarket.Items.AddRange(new object[] { "全部", "上市", "上櫃" });
+        var txtInd = new TextBox { Width = 230, PlaceholderText = "例如：半導體,電子零組件" };
+        var txtKw = new TextBox { Width = 230, PlaceholderText = "代號或名稱" };
+        var chkWatch = new CheckBox { Text = "只看自選股", AutoSize = true };
+        var chkTurn = new CheckBox { Text = "虧轉盈視為符合 EPS 成長條件", AutoSize = true };
+        basic.Controls.Add(new Label { Text = "市場", AutoSize = true, Margin = new Padding(3, 7, 3, 0) }, 0, 0); basic.Controls.Add(cboMarket, 1, 0);
+        basic.Controls.Add(new Label { Text = "產業", AutoSize = true, Margin = new Padding(3, 7, 3, 0) }, 0, 1); basic.Controls.Add(txtInd, 1, 1);
+        basic.Controls.Add(new Label { Text = "搜尋", AutoSize = true, Margin = new Padding(3, 7, 3, 0) }, 0, 2); basic.Controls.Add(txtKw, 1, 2);
+        basic.Controls.Add(chkWatch, 1, 3);
+        critPanel.Controls.Add(basic);
+        loaders.Add(() => { cboMarket.SelectedIndex = Math.Clamp(crit.Market, 0, 2); txtInd.Text = crit.IndustryKeyword; txtKw.Text = crit.CodeOrNameKeyword; chkWatch.Checked = crit.WatchlistOnly; chkTurn.Checked = crit.TurnaroundCountsAsGrowth; });
+        savers.Add(() => { crit.Market = Math.Max(0, cboMarket.SelectedIndex); crit.IndustryKeyword = txtInd.Text; crit.CodeOrNameKeyword = txtKw.Text; crit.WatchlistOnly = chkWatch.Checked; crit.TurnaroundCountsAsGrowth = chkTurn.Checked; });
+        cboMarket.SelectedIndexChanged += (_, _) => OnCriteriaChanged();
+        txtInd.TextChanged += (_, _) => OnCriteriaChanged();
+        txtKw.TextChanged += (_, _) => OnCriteriaChanged();
+        chkWatch.CheckedChanged += (_, _) => OnCriteriaChanged();
+        chkTurn.CheckedChanged += (_, _) => OnCriteriaChanged();
+
+        Header("■ 月營收");
+        Row("當月營收年增率 ≥", () => crit.UseYoY, v => crit.UseYoY = v, N("", "%", -100, 10000, 1, () => crit.YoYMin, v => crit.YoYMin = v));
+        Row("當月營收月增率 ≥", () => crit.UseMoM, v => crit.UseMoM = v, N("", "%", -100, 10000, 1, () => crit.MoMMin, v => crit.MoMMin = v));
+        Row("累計營收年增率 ≥", () => crit.UseCumYoY, v => crit.UseCumYoY = v, N("", "%", -100, 10000, 1, () => crit.CumYoYMin, v => crit.CumYoYMin = v));
+        Row("連續", () => crit.UseStreak, v => crit.UseStreak = v,
+            N("", "個月", 1, 60, 0, () => crit.StreakMonths, v => crit.StreakMonths = (int)v),
+            N("年增率 ≥", "%", -100, 10000, 1, () => crit.StreakYoYMin, v => crit.StreakYoYMin = v));
+        Row("近", () => crit.UseAvg3, v => crit.UseAvg3 = v,
+            N("", "個月", 1, 24, 0, () => crit.AvgMonths, v => crit.AvgMonths = (int)v),
+            N("平均年增率 ≥", "%", -100, 10000, 1, () => crit.Avg3Min, v => crit.Avg3Min = v));
+        Row("營收創", () => crit.UseHigh, v => crit.UseHigh = v, N("", "個月新高", 2, 72, 0, () => crit.HighMonths, v => crit.HighMonths = (int)v));
+        Row("營收連續", () => crit.UseMoMStreak, v => crit.UseMoMStreak = v, N("", "個月月增", 1, 24, 0, () => crit.MoMStreakMonths, v => crit.MoMStreakMonths = (int)v));
+        Row("年增率比上月提高（成長加速）", () => crit.UseYoYAccel, v => crit.UseYoYAccel = v);
+        Row("近12月營收年增率 ≥", () => crit.UseTtm, v => crit.UseTtm = v, N("", "%", -100, 10000, 1, () => crit.TtmMin, v => crit.TtmMin = v));
+        Row("當月營收 ≥", () => crit.UseRevenueMin, v => crit.UseRevenueMin = v, N("", "億元", 0, 100000, 1, () => crit.RevenueMinYi, v => crit.RevenueMinYi = v));
+
+        Header("■ EPS（每股盈餘）");
+        Row("最新單季 EPS ≥", () => crit.UseQEps, v => crit.UseQEps = v, N("", "元", -100, 1000, 2, () => crit.QEpsMin, v => crit.QEpsMin = v));
+        Row("單季 EPS 年增率 ≥", () => crit.UseQEpsYoY, v => crit.UseQEpsYoY = v, N("", "%", -1000, 100000, 1, () => crit.QEpsYoYMin, v => crit.QEpsYoYMin = v));
+        Row("單季 EPS 季增率 ≥", () => crit.UseQEpsQoQ, v => crit.UseQEpsQoQ = v, N("", "%", -1000, 100000, 1, () => crit.QEpsQoQMin, v => crit.QEpsQoQMin = v));
+        Row("近四季 EPS ≥", () => crit.UseEps4Q, v => crit.UseEps4Q = v, N("", "元", -100, 1000, 2, () => crit.Eps4QMin, v => crit.Eps4QMin = v));
+        Row("近四季 EPS 年增率 ≥", () => crit.UseEps4QYoY, v => crit.UseEps4QYoY = v, N("", "%", -1000, 100000, 1, () => crit.Eps4QYoYMin, v => crit.Eps4QYoYMin = v));
+        Row("單季 EPS 連續", () => crit.UseEpsStreak, v => crit.UseEpsStreak = v, N("", "季年增", 1, 20, 0, () => crit.EpsStreakQuarters, v => crit.EpsStreakQuarters = (int)v));
+        Row("年度 EPS 成長率 ≥", () => crit.UseYearEpsGrowth, v => crit.UseYearEpsGrowth = v, N("", "%", -1000, 100000, 1, () => crit.YearEpsGrowthMin, v => crit.YearEpsGrowthMin = v));
+        critPanel.Controls.Add(chkTurn);
+
+        Header("■ 股價／評價（需勾選「含股價/本益比」）");
+        Row("本益比 ≤", () => crit.UsePeMax, v => crit.UsePeMax = v, N("", "倍", 0, 1000, 1, () => crit.PeMax, v => crit.PeMax = v));
+        Row("PEG ≤", () => crit.UsePegMax, v => crit.UsePegMax = v, N("", "", 0, 100, 2, () => crit.PegMax, v => crit.PegMax = v));
+        Row("殖利率 ≥", () => crit.UseYieldMin, v => crit.UseYieldMin = v, N("", "%", 0, 100, 1, () => crit.YieldMin, v => crit.YieldMin = v));
+        Row("股價 ≤", () => crit.UsePriceMax, v => crit.UsePriceMax = v, N("", "元", 0, 100000, 1, () => crit.PriceMax, v => crit.PriceMax = v));
+
+        critPanel.Controls.Add(new Label
+        {
+            AutoSize = true, MaximumSize = new Size(400, 0), ForeColor = Color.DimGray, Margin = new Padding(3, 12, 3, 3),
+            Text = "說明：營收資料每月 10 日前公布；EPS 為單季（由累計值推算）。PEG = 本益比 ÷ 近四季 EPS 年增率。資料來源：公開資訊觀測站、證交所、櫃買中心。僅供研究參考。"
+        });
+    }
+
+    void LoadCriteriaToUi()
+    {
+        loadingUi = true;
+        foreach (var l in loaders) l();
+        loadingUi = false;
+    }
+
+    void OnCriteriaChanged()
+    {
+        if (loadingUi) return;
+        foreach (var s in savers) s();
+        ApplyFilter();
+    }
+
+    // ---- 結果表格 ----
+
+    void SetupGrid()
+    {
+        grid.Dock = DockStyle.Fill;
+        grid.ReadOnly = true;
+        grid.AllowUserToAddRows = false;
+        grid.AllowUserToDeleteRows = false;
+        grid.AllowUserToResizeRows = false;
+        grid.RowHeadersVisible = false;
+        grid.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
+        grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None;
+        grid.BackgroundColor = SystemColors.Window;
+        grid.DefaultCellStyle.SelectionBackColor = Color.FromArgb(204, 228, 247);
+        grid.DefaultCellStyle.SelectionForeColor = Color.Black;
+        grid.AlternatingRowsDefaultCellStyle.BackColor = Color.FromArgb(248, 248, 248);
+        grid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.AutoSize;
+        typeof(DataGridView).GetProperty("DoubleBuffered", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)?.SetValue(grid, true);
+
+        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "★", HeaderText = "★", Width = 28, SortMode = DataGridViewColumnSortMode.NotSortable });
+        foreach (var c in CsvExporter.Columns)
+        {
+            var col = new DataGridViewTextBoxColumn { Name = c.Key, HeaderText = c.Header, SortMode = DataGridViewColumnSortMode.Programmatic };
+            bool text = c.Key is "Code" or "Name" or "Market" or "Industry" or "EpsQuarterLabel" or "DataMonth" or "YearEps";
+            col.DefaultCellStyle.Alignment = text ? DataGridViewContentAlignment.MiddleLeft : DataGridViewContentAlignment.MiddleRight;
+            col.Width = c.Key switch { "Name" => 80, "Industry" => 100, "Code" => 55, "Market" => 45, _ => 78 };
+            grid.Columns.Add(col);
+        }
+        grid.ColumnHeaderMouseClick += (_, e) =>
+        {
+            var key = grid.Columns[e.ColumnIndex].Name;
+            int idx = CsvExporter.Columns.FindIndex(c => c.Key == key);
+            if (idx < 0) return;
+            if (cboSort.SelectedIndex == idx) chkDesc.Checked = !chkDesc.Checked;
+            else { cboSort.SelectedIndex = idx; }
+        };
+        grid.CellDoubleClick += (_, e) => { if (e.RowIndex >= 0) OpenDetail(grid.Rows[e.RowIndex].Tag as StockMetrics); };
+        grid.CellFormatting += GridCellFormatting;
+        grid.KeyDown += (_, e) => { if (e.KeyCode == Keys.Enter && grid.CurrentRow != null) { OpenDetail(grid.CurrentRow.Tag as StockMetrics); e.Handled = true; } };
+
+        var menu = new ContextMenuStrip();
+        menu.Items.Add("查看明細（營收/EPS 走勢）", null, (_, _) => OpenDetail(Selected()));
+        menu.Items.Add("加入自選股", null, (_, _) => ToggleWatch(true));
+        menu.Items.Add("移出自選股", null, (_, _) => ToggleWatch(false));
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("開啟 Goodinfo 網頁", null, (_, _) => OpenUrl(s => $"https://goodinfo.tw/tw/StockDetail.asp?STOCK_ID={s.Code}"));
+        menu.Items.Add("開啟 Yahoo 股市網頁", null, (_, _) => OpenUrl(s => $"https://tw.stock.yahoo.com/quote/{s.Code}"));
+        menu.Items.Add("複製代號", null, (_, _) =>
+        {
+            var codes = grid.SelectedRows.Cast<DataGridViewRow>().Select(r => (r.Tag as StockMetrics)?.Code).Where(c => c != null);
+            var txt = string.Join(Environment.NewLine, codes);
+            if (txt.Length > 0) Clipboard.SetText(txt);
+        });
+        grid.ContextMenuStrip = menu;
+        grid.CellMouseDown += (_, e) =>
+        {
+            if (e.Button == MouseButtons.Right && e.RowIndex >= 0 && !grid.Rows[e.RowIndex].Selected)
+            { grid.ClearSelection(); grid.Rows[e.RowIndex].Selected = true; grid.CurrentCell = grid.Rows[e.RowIndex].Cells[1]; }
+        };
+    }
+
+    static readonly HashSet<string> ColoredCols = new() { "MoM", "YoY", "CumYoY", "Avg3YoY", "Ttm12YoY", "QEpsYoY", "QEpsQoQ", "Eps4QYoY", "YearEpsGrowth" };
+
+    void GridCellFormatting(object? sender, DataGridViewCellFormattingEventArgs e)
+    {
+        if (e.ColumnIndex < 0 || e.RowIndex < 0) return;
+        var name = grid.Columns[e.ColumnIndex].Name;
+        if (!ColoredCols.Contains(name)) return;
+        var s = e.Value as string;
+        if (string.IsNullOrEmpty(s)) return;
+        if (s == "轉盈") { e.CellStyle!.ForeColor = Color.Firebrick; return; }
+        if (decimal.TryParse(s, out var v))
+            e.CellStyle!.ForeColor = v > 0 ? Color.Firebrick : v < 0 ? Color.ForestGreen : Color.Black; // 台股：紅漲綠跌
+    }
+
+    StockMetrics? Selected() => grid.CurrentRow?.Tag as StockMetrics;
+
+    void ToggleWatch(bool add)
+    {
+        foreach (DataGridViewRow r in grid.SelectedRows)
+            if (r.Tag is StockMetrics s) { if (add) watch.Add(s.Code); else watch.Remove(s.Code); }
+        SaveSettings();
+        ApplyFilter();
+    }
+
+    void OpenUrl(Func<StockMetrics, string> url)
+    {
+        var s = Selected();
+        if (s == null) return;
+        try { Process.Start(new ProcessStartInfo(url(s)) { UseShellExecute = true }); } catch { }
+    }
+
+    void OpenDetail(StockMetrics? s)
+    {
+        if (s == null) return;
+        var f = new DetailForm(s, watch.Contains(s.Code));
+        f.WatchChanged += (code, on) => { if (on) watch.Add(code); else watch.Remove(code); SaveSettings(); ApplyFilter(); };
+        f.Show(this);
+    }
+
+    // ================= 資料 =================
+
+    async Task UpdateDataAsync(int? monthsOverride = null, int? quartersOverride = null)
+    {
+        if (cts != null) { cts.Cancel(); return; }
+        cts = new CancellationTokenSource();
+        btnUpdate.Text = "停止下載";
+        progress.Visible = true; progress.Value = 0;
+        ds.Log = s => { try { BeginInvoke(new Action(() => Log(s))); } catch { } };
+        try
+        {
+            int months = monthsOverride ?? (int)numHistory.Value;
+            int quarters = quartersOverride ?? Math.Max(9, (months + 2) / 3);
+            SetStatus("下載資料中…（第一次需要幾分鐘，之後只會更新新資料）");
+            Log($"開始更新：營收 {months} 個月、EPS 約 {quarters} 季");
+            var sw = Stopwatch.StartNew();
+            var prog = new Progress<ProgressInfo>(p =>
+            {
+                progress.Maximum = Math.Max(1, p.Total);
+                progress.Value = Math.Min(p.Done, progress.Maximum);
+                SetStatus($"下載中 {p.Done}/{p.Total}：{p.Message}");
+            });
+            data = await Task.Run(() => ds.LoadAllAsync(months, quarters, chkForce.Checked, chkPrice.Checked, prog, cts.Token));
+            chkForce.Checked = false;
+            foreach (var w in data.Warnings) Log("⚠ " + w);
+            revByCode = data.RevenueByCode();
+            epsByCode = data.EpsByCode();
+            var mlist = data.AvailableMonths();
+            var prevSel = cboMonth.SelectedItem as MonthItem;
+            cboMonth.BeginUpdate();
+            cboMonth.Items.Clear();
+            foreach (var k in mlist) cboMonth.Items.Add(new MonthItem(k));
+            cboMonth.EndUpdate();
+            int sel = prevSel == null ? 0 : Math.Max(0, mlist.IndexOf(prevSel.Key));
+            if (cboMonth.Items.Count > 0) { if (cboMonth.SelectedIndex == sel) RecomputeMetrics(); else cboMonth.SelectedIndex = sel; }
+            Log($"完成：{data.Revenues.Count:N0} 筆營收、{data.Eps.Count:N0} 筆 EPS、{data.Prices.Count:N0} 檔股價，耗時 {sw.Elapsed.TotalSeconds:0} 秒。資料存放：{ds.CacheDir}");
+            SetStatus($"資料更新完成。最新營收月份 {data.LatestRevenueMonth / 100}/{data.LatestRevenueMonth % 100:00}");
+        }
+        catch (OperationCanceledException) { SetStatus("已停止下載"); Log("使用者停止下載"); }
+        catch (Exception ex)
+        {
+            SetStatus("下載失敗：" + ex.Message);
+            Log("錯誤：" + ex);
+            if (smoke) throw;
+            MessageBox.Show(this, "資料下載失敗：\n" + ex.Message + "\n\n請確認網路連線後再按「更新資料」。", "錯誤", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        finally
+        {
+            cts?.Dispose(); cts = null;
+            btnUpdate.Text = "更新資料";
+            progress.Visible = false;
+        }
+    }
+
+    record MonthItem(int Key) { public override string ToString() => $"{Key / 100}/{Key % 100:00}"; }
+
+    void RecomputeMetrics()
+    {
+        if (data == null || cboMonth.SelectedItem is not MonthItem mi) return;
+        allMetrics = Screener.Compute(revByCode, epsByCode, mi.Key, data.Prices);
+        ApplyFilter();
+    }
+
+    void ApplyFilter()
+    {
+        if (data == null) return;
+        var matched = allMetrics.Where(m => Screener.Match(m, crit, watch));
+        var key = (cboSort.SelectedItem as SortItem)?.Key ?? "YoY";
+        var list = Sorter.Sort(matched, key, chkDesc.Checked);
+        int total = list.Count;
+        if (numTop.Value > 0) list = list.Take((int)numTop.Value).ToList();
+        shown = list;
+        FillGrid(key);
+        lblCount.Text = $"符合 {total} 檔 / 共 {allMetrics.Count} 檔" + (numTop.Value > 0 && total > list.Count ? $"（顯示前 {list.Count}）" : "");
+    }
+
+    void FillGrid(string sortKey)
+    {
+        grid.SuspendLayout();
+        grid.Rows.Clear();
+        var cols = CsvExporter.Columns;
+        var rows = new List<DataGridViewRow>(shown.Count);
+        foreach (var m in shown)
+        {
+            var r = new DataGridViewRow();
+            r.CreateCells(grid);
+            r.Cells[0].Value = watch.Contains(m.Code) ? "★" : "";
+            for (int i = 0; i < cols.Count; i++) r.Cells[i + 1].Value = cols[i].Format(m);
+            r.Tag = m;
+            rows.Add(r);
+        }
+        grid.Rows.AddRange(rows.ToArray());
+        foreach (DataGridViewColumn c in grid.Columns)
+            c.HeaderCell.SortGlyphDirection = c.Name == sortKey ? (chkDesc.Checked ? SortOrder.Descending : SortOrder.Ascending) : SortOrder.None;
+        grid.ResumeLayout();
+    }
+
+    // ================= 策略 =================
+
+    void RefreshPresetCombo(string? select = null)
+    {
+        cboPreset.Items.Clear();
+        foreach (var p in settings.Presets) cboPreset.Items.Add(p.Name);
+        if (select != null) cboPreset.SelectedItem = select;
+    }
+
+    void ApplyPreset()
+    {
+        if (cboPreset.SelectedIndex < 0) return;
+        crit = Clone(settings.Presets[cboPreset.SelectedIndex].Criteria);
+        LoadCriteriaToUi();
+        ApplyFilter();
+        SetStatus("已套用策略：" + cboPreset.SelectedItem);
+    }
+
+    void SavePreset()
+    {
+        var name = Prompt("輸入策略名稱：", cboPreset.SelectedItem as string ?? "我的策略");
+        if (string.IsNullOrWhiteSpace(name)) return;
+        var exist = settings.Presets.FindIndex(p => p.Name == name);
+        var preset = new Preset { Name = name, Criteria = Clone(crit) };
+        if (exist >= 0) settings.Presets[exist] = preset; else settings.Presets.Add(preset);
+        SaveSettings();
+        RefreshPresetCombo(name);
+    }
+
+    void DeletePreset()
+    {
+        if (cboPreset.SelectedIndex < 0) return;
+        var name = settings.Presets[cboPreset.SelectedIndex].Name;
+        if (MessageBox.Show(this, $"刪除策略「{name}」？", "確認", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
+        settings.Presets.RemoveAt(cboPreset.SelectedIndex);
+        if (settings.Presets.Count == 0) settings.Presets = AppSettings.BuiltInPresets();
+        SaveSettings();
+        RefreshPresetCombo();
+    }
+
+    string? Prompt(string text, string def)
+    {
+        using var f = new Form { Text = "另存策略", Width = 420, Height = 150, FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterParent, MinimizeBox = false, MaximizeBox = false, Font = Font };
+        var lbl = new Label { Text = text, Left = 10, Top = 12, AutoSize = true };
+        var tb = new TextBox { Text = def, Left = 10, Top = 36, Width = 380 };
+        var ok = new Button { Text = "確定", DialogResult = DialogResult.OK, Left = 230, Top = 70, Width = 75 };
+        var cancel = new Button { Text = "取消", DialogResult = DialogResult.Cancel, Left = 315, Top = 70, Width = 75 };
+        f.Controls.AddRange(new Control[] { lbl, tb, ok, cancel });
+        f.AcceptButton = ok; f.CancelButton = cancel;
+        return f.ShowDialog(this) == DialogResult.OK ? tb.Text.Trim() : null;
+    }
+
+    // ================= 其他 =================
+
+    void ExportCsv()
+    {
+        if (shown.Count == 0) { MessageBox.Show(this, "沒有可匯出的結果。"); return; }
+        using var dlg = new SaveFileDialog { Filter = "CSV 檔 (*.csv)|*.csv", FileName = $"選股結果_{DateTime.Now:yyyyMMdd_HHmm}.csv" };
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        CsvExporter.Export(dlg.FileName, shown);
+        SetStatus("已匯出：" + dlg.FileName);
+    }
+
+    void ShowHelp()
+    {
+        MessageBox.Show(this,
+            "使用方式：\n" +
+            "1. 按「更新資料」下載月營收、季 EPS、股價（第一次需幾分鐘，之後從本機快取讀取）。\n" +
+            "2. 左側勾選條件、調整數值，右側結果即時更新。\n" +
+            "3. 點欄位標題可排序（再點一次反向），或用上方「排序」與「前 N 名」。\n" +
+            "4. 「篩選月份」可選過去月份，回頭看當時符合條件的股票。\n" +
+            "5. 雙擊股票看營收/EPS 走勢圖；右鍵可加入自選股、開啟 Goodinfo。\n" +
+            "6. 條件組合可「另存策略」，下次直接套用。\n\n" +
+            "名詞：\n" +
+            "‧年增率 = 與去年同月比較；月增率 = 與上月比較\n" +
+            "‧創 N 個月新高 = 當月營收是近 N 個月最高\n" +
+            "‧單季 EPS 由財報累計數推算；近四季 EPS = 最近 4 季加總\n" +
+            "‧PEG = 本益比 ÷ 近四季 EPS 年增率（<1 代表成長相對便宜）\n\n" +
+            "資料來源：公開資訊觀測站、臺灣證券交易所、櫃買中心 OpenAPI。僅供研究參考，不構成投資建議。",
+            "說明", MessageBoxButtons.OK, MessageBoxIcon.Information);
+    }
+
+    void SaveSettings()
+    {
+        try
+        {
+            foreach (var s in savers) s();
+            settings.Current = Clone(crit);
+            settings.Watchlist = watch.OrderBy(x => x).ToList();
+            settings.HistoryMonths = (int)numHistory.Value;
+            settings.DownloadPrices = chkPrice.Checked;
+            settings.SortColumn = (cboSort.SelectedItem as SortItem)?.Key ?? "YoY";
+            settings.SortDescending = chkDesc.Checked;
+            settings.Save();
+        }
+        catch (Exception ex) { Log("設定存檔失敗：" + ex.Message); }
+    }
+
+    static ScreenCriteria Clone(ScreenCriteria c) =>
+        JsonSerializer.Deserialize<ScreenCriteria>(JsonSerializer.Serialize(c)) ?? new ScreenCriteria();
+
+    void SetStatus(string s) => lblStatus.Text = s;
+
+    void Log(string s)
+    {
+        txtLog.AppendText($"[{DateTime.Now:HH:mm:ss}] {s}{Environment.NewLine}");
+        if (smoke) smokeLog.AppendLine("  log: " + s);
+    }
+
+    // ================= 自動測試（CI 用）=================
+
+    readonly StringBuilder smokeLog = new();
+
+    async Task RunSmokeTest()
+    {
+        var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TwRevenueScreener");
+        Directory.CreateDirectory(dir);
+        var shotDir = Path.Combine(dir, "screenshots");
+        Directory.CreateDirectory(shotDir);
+        int fails = 0;
+        void Check(bool ok, string name) { smokeLog.AppendLine($"[{(ok ? "PASS" : "FAIL")}] {name}"); if (!ok) fails++; }
+        void Shot(Control c, string name)
+        {
+            try
+            {
+                using var bmp = new Bitmap(c.Width, c.Height);
+                c.DrawToBitmap(bmp, new Rectangle(0, 0, c.Width, c.Height));
+                bmp.Save(Path.Combine(shotDir, name + ".png"), System.Drawing.Imaging.ImageFormat.Png);
+            }
+            catch (Exception ex) { smokeLog.AppendLine("screenshot failed: " + ex.Message); }
+        }
+        try
+        {
+            await UpdateDataAsync(14, 6);
+            Check(data != null && cboMonth.Items.Count >= 13, $"下載資料並列出月份（{cboMonth.Items.Count} 個月）");
+            Check(allMetrics.Count > 1600, $"計算指標 {allMetrics.Count} 檔");
+
+            for (int i = 0; i < settings.Presets.Count; i++)
+            {
+                cboPreset.SelectedIndex = i;
+                ApplyPreset();
+                Application.DoEvents();
+                Check(grid.Rows.Count > 0, $"策略「{settings.Presets[i].Name}」顯示 {grid.Rows.Count} 檔");
+                if (i == 0) Shot(this, "01_main_preset1");
+            }
+
+            // 點欄位排序
+            cboPreset.SelectedIndex = 0; ApplyPreset();
+            cboSort.SelectedIndex = CsvExporter.Columns.FindIndex(c => c.Key == "QEps");
+            chkDesc.Checked = true;
+            var vals = grid.Rows.Cast<DataGridViewRow>().Select(r => (r.Tag as StockMetrics)!.QEps).Where(v => v != null).ToList();
+            Check(vals.Count > 1 && vals.Zip(vals.Skip(1)).All(p => p.First >= p.Second), "依單季 EPS 由大到小排序");
+            chkDesc.Checked = false;
+            var y = grid.Rows.Cast<DataGridViewRow>().Select(r => (r.Tag as StockMetrics)!.QEps).Where(v => v != null).ToList();
+            Check(y.Zip(y.Skip(1)).All(p => p.First <= p.Second), "反向排序");
+
+            numTop.Value = 10;
+            Check(grid.Rows.Count <= 10, "只顯示前 10 名");
+            numTop.Value = 0;
+
+            // 調整條件即時更新
+            crit = new ScreenCriteria { UseYoY = true, YoYMin = 50, UseStreak = false };
+            LoadCriteriaToUi(); ApplyFilter();
+            int n50 = grid.Rows.Count;
+            crit.YoYMin = 10; LoadCriteriaToUi(); ApplyFilter();
+            Check(grid.Rows.Count > n50, $"年增率門檻 50%→10% 結果增加（{n50}→{grid.Rows.Count}）");
+
+            // 歷史月份
+            cboMonth.SelectedIndex = 1;
+            Check(allMetrics.All(m => m.DataMonth == ((MonthItem)cboMonth.SelectedItem!).Key), "切換到上個月份重新計算");
+            cboMonth.SelectedIndex = 0;
+
+            // 自選股
+            var first = shown.First();
+            watch.Add(first.Code);
+            crit.WatchlistOnly = true; LoadCriteriaToUi(); ApplyFilter();
+            Check(grid.Rows.Count == 1, "只看自選股");
+            watch.Remove(first.Code); crit.WatchlistOnly = false; LoadCriteriaToUi(); ApplyFilter();
+
+            // 明細視窗
+            var tsmc = allMetrics.FirstOrDefault(m => m.Code == "2330") ?? allMetrics.First();
+            var df = new DetailForm(tsmc, false);
+            df.Show(this);
+            Application.DoEvents();
+            await Task.Delay(500);
+            Shot(df, "02_detail_" + tsmc.Code);
+            Check(df.RevenueRows > 12 && df.EpsRows >= 4, $"明細視窗：營收 {df.RevenueRows} 月、EPS {df.EpsRows} 季");
+            df.Close();
+
+            // 匯出
+            var csv = Path.Combine(dir, "smoke.csv");
+            CsvExporter.Export(csv, shown);
+            Check(File.ReadAllLines(csv).Length == shown.Count + 1, "匯出 CSV");
+
+            cboPreset.SelectedIndex = 3; ApplyPreset();
+            Shot(this, "03_main_preset4");
+        }
+        catch (Exception ex) { Check(false, "例外：" + ex); }
+        smokeLog.AppendLine($"FAILS={fails}");
+        File.WriteAllText(Path.Combine(dir, "smoketest.log"), smokeLog.ToString(), Encoding.UTF8);
+        ExitCode = fails == 0 ? 0 : 1;
+        Close();
+    }
+}

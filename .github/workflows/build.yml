@@ -52,6 +52,19 @@ jobs:
           if (Test-Path "$env:LOCALAPPDATA/TwRevenueScreener/smoketest.log") { Get-Content "$env:LOCALAPPDATA/TwRevenueScreener/smoketest.log" -Encoding utf8 }
           if ($p.ExitCode -ne 0) { exit 1 }
 
+      - name: Save screenshots to branch
+        if: always() && hashFiles('src/App/App.csproj') != ''
+        run: |
+          SRC="$LOCALAPPDATA/TwRevenueScreener"
+          mkdir -p /tmp/shots && cp "$SRC"/screenshots/*.png "$SRC"/smoketest.log /tmp/shots/ 2>/dev/null || true
+          cp selftest.log /tmp/shots/ 2>/dev/null || true
+          git config user.name ci-bot; git config user.email ci@users.noreply.github.com
+          git checkout --orphan screenshots
+          git rm -rf --cached . > /dev/null
+          cp /tmp/shots/* . 2>/dev/null || true
+          git add -f *.png *.log 2>/dev/null || true
+          git commit -m "screenshots ${{ github.run_number }}" && git push -f origin screenshots || true
+
       - name: Publish release (latest)
         if: hashFiles('src/App/App.csproj') != ''
         env:
