@@ -26,7 +26,14 @@ public class DataService
     static HttpClient CreateClient()
     {
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-        var h = new HttpClientHandler { AutomaticDecompression = DecompressionMethods.All };
+        var h = new SocketsHttpHandler
+        {
+            AutomaticDecompression = DecompressionMethods.All,
+            MaxConnectionsPerServer = 2,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+            ConnectTimeout = TimeSpan.FromSeconds(20),
+        };
+        h.SslOptions.EnabledSslProtocols = System.Security.Authentication.SslProtocols.Tls12;
         var c = new HttpClient(h) { Timeout = TimeSpan.FromSeconds(90) };
         c.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36");
         return c;
@@ -223,8 +230,8 @@ public class DataService
         var quarters = CandidateQuarters(epsQuarters + 2);
         int total = monthsList.Count + quarters.Count + (withPrice ? 1 : 0), done = 0;
 
-        // 營收：同時 3 個連線
-        using var sem = new SemaphoreSlim(3);
+        // 營收：同時 2 個連線
+        using var sem = new SemaphoreSlim(2);
         var tasks = monthsList.Select(async ym =>
         {
             await sem.WaitAsync(ct);
@@ -282,8 +289,9 @@ public class DataService
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
-                Log?.Invoke($"下載失敗({attempt + 1}/3) {url}：{ex.Message}");
-                await Task.Delay(2000 * (attempt + 1), ct);
+                var inner = ex.InnerException == null ? "" : " → " + ex.InnerException.Message + (ex.InnerException.InnerException == null ? "" : " → " + ex.InnerException.InnerException.Message);
+                Log?.Invoke($"下載失敗({attempt + 1}/3) {url}：{ex.Message}{inner}");
+                await Task.Delay(3000 * (attempt + 1), ct);
             }
         }
         return null;

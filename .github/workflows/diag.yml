@@ -1,0 +1,25 @@
+name: diag-tls
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/diag.yml']
+jobs:
+  diag:
+    runs-on: windows-latest
+    steps:
+      - name: curl (schannel) sequential
+        shell: bash
+        run: |
+          set +e
+          for m in 10 9 8; do
+            curl -s -m 40 -o /dev/null -w "curl $m: %{http_code} %{size_download} %{ssl_verify_result}\n" https://mopsov.twse.com.tw/nas/t21/sii/t21sc03_115_${m}_0.html || echo "curl $m failed $?"
+          done
+          curl -sv -m 30 -o /dev/null https://mopsov.twse.com.tw/nas/t21/sii/t21sc03_115_7_0.html 2>&1 | grep -i "ssl\|tls\|certif\|error" | head -20
+          exit 0
+      - name: PowerShell Invoke-WebRequest
+        shell: pwsh
+        run: |
+          foreach ($m in 10,9) {
+            try { $r = Invoke-WebRequest -Uri "https://mopsov.twse.com.tw/nas/t21/sii/t21sc03_115_${m}_0.html" -UseBasicParsing -TimeoutSec 40; Write-Host "iwr $m $($r.StatusCode) $($r.RawContentLength)" }
+            catch { Write-Host "iwr $m failed: $($_.Exception.Message) | $($_.Exception.InnerException.Message)" }
+          }
