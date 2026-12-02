@@ -163,6 +163,6 @@ public static class BcHttps
             if (!x.Build(leaf)) throw new TlsFatalAlert(AlertDescription.bad_certificate);
         }
 
-        public TlsCredentials? GetClientCredentials(CertificateRequest certificateRequest) => null;
+        public TlsCredentials GetClientCredentials(Org.BouncyCastle.Tls.CertificateRequest certificateRequest) => null!;
     }
 }
