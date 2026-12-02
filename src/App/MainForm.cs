@@ -191,6 +191,7 @@ public class MainForm : Form
 
         Header("■ 月營收");
         Row("當月營收年增率 ≥", () => crit.UseYoY, v => crit.UseYoY = v, N("", "%", -100, 10000, 1, () => crit.YoYMin, v => crit.YoYMin = v));
+        Row("當月營收年增率 ≤", () => crit.UseYoYMax, v => crit.UseYoYMax = v, N("", "%（排除基期過低）", -100, 1000000, 0, () => crit.YoYMax, v => crit.YoYMax = v));
         Row("當月營收月增率 ≥", () => crit.UseMoM, v => crit.UseMoM = v, N("", "%", -100, 10000, 1, () => crit.MoMMin, v => crit.MoMMin = v));
         Row("累計營收年增率 ≥", () => crit.UseCumYoY, v => crit.UseCumYoY = v, N("", "%", -100, 10000, 1, () => crit.CumYoYMin, v => crit.CumYoYMin = v));
         Row("連續", () => crit.UseStreak, v => crit.UseStreak = v,
@@ -416,6 +417,10 @@ public class MainForm : Form
         shown = list;
         FillGrid(key);
         lblCount.Text = $"符合 {total} 檔 / 共 {allMetrics.Count} 檔" + (numTop.Value > 0 && total > list.Count ? $"（顯示前 {list.Count}）" : "");
+        int loadedMonths = data.AvailableMonths().Count(k => k <= ((cboMonth.SelectedItem as MonthItem)?.Key ?? int.MaxValue));
+        int needMonths = Math.Max(crit.UseHigh ? crit.HighMonths : 0, Math.Max(crit.UseStreak ? crit.StreakMonths : 0, crit.UseAvg3 ? crit.AvgMonths : 0));
+        if (needMonths > loadedMonths)
+            SetStatus($"⚠ 條件需要 {needMonths} 個月資料，目前只有 {loadedMonths} 個月，請加大「歷史月數」後按「更新資料」");
     }
 
     void FillGrid(string sortKey)
@@ -572,7 +577,7 @@ public class MainForm : Form
         }
         try
         {
-            await UpdateDataAsync(14, 6);
+            await UpdateDataAsync(26, 9);
             Check(data != null && cboMonth.Items.Count >= 13, $"下載資料並列出月份（{cboMonth.Items.Count} 個月）");
             Check(allMetrics.Count > 1600, $"計算指標 {allMetrics.Count} 檔");
 

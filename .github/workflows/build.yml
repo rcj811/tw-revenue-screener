@@ -42,11 +42,11 @@ jobs:
 
       - name: Self-test (real data from MOPS / TWSE / TPEx)
         timeout-minutes: 30
-        run: dotnet run -c Release --project src/Cli 2>&1 | tee selftest.log
+        run: dotnet run -c Release --project src/Cli -- --fresh 2>&1 | tee selftest.log
 
       - name: App smoke test (start, load cache, screen, close)
         timeout-minutes: 30
-        if: hashFiles('src/App/App.csproj') != ''
+        if: always() && hashFiles('src/App/App.csproj') != ''
         shell: pwsh
         run: |
           $p = Start-Process -FilePath out/TwRevenueScreener.exe -ArgumentList '--smoketest' -PassThru -Wait
@@ -64,7 +64,7 @@ jobs:
           git checkout --orphan screenshots
           git rm -rf --cached . > /dev/null
           cp /tmp/shots/* . 2>/dev/null || true
-          git add -f *.png *.log 2>/dev/null || true
+          git add -f ./*.png ./*.log 2>/dev/null; git status --short | head
           git commit -m "screenshots ${{ github.run_number }}" && git push -f origin screenshots || true
 
       - name: Publish release (latest)

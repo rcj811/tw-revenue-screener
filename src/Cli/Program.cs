@@ -129,9 +129,10 @@ Console.WriteLine("== 1. 計算邏輯（假資料）==");
 if (!offlineOnly)
 {
     Console.WriteLine("\n== 2. 真實資料下載與解析 ==");
-    var cache = Path.Combine(Path.GetTempPath(), "tw_selftest_cache");
-    if (Directory.Exists(cache)) Directory.Delete(cache, true);
-    var ds = new DataService(cache) { Log = s => Console.WriteLine("    log: " + s) };
+    // 使用與程式相同的快取資料夾，CI 之後的介面測試可直接沿用；--fresh 會先清空
+    var ds0 = new DataService();
+    if (args.Contains("--fresh")) { Directory.Delete(ds0.CacheDir, true); }
+    var ds = new DataService() { Log = s => Console.WriteLine($"    log[{DateTime.Now:HH:mm:ss}]: " + s) };
     var ct = CancellationToken.None;
 
     // 相容模式 TLS（BouncyCastle）直接測試
@@ -141,7 +142,13 @@ if (!offlineOnly)
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
         var rows = MopsParser.ParseRevenue(Encoding.GetEncoding(950).GetString(r.Body), 2026, 9, "上市");
         Check(r.Status == 200 && rows.Count > 900, "相容模式 TLS 下載 mopsov 營收頁", $"HTTP {r.Status}，{rows.Count} 家");
-        var r2 = await BcHttps.SendAsync("https://mopsov.twse.com.tw/mops/web/ajax_t163sb04", "encodeURIComponent=1&step=1&firstin=1&off=1&isQuery=Y&TYPEK=otc&year=115&season=02", "Mozilla/5.0", TimeSpan.FromSeconds(90), ct);
+        BcHttps.Response? r2 = null;
+        for (int i = 0; i < 3 && r2 == null; i++)
+        {
+            try { r2 = await BcHttps.SendAsync("https://mopsov.twse.com.tw/mops/web/ajax_t163sb04", "encodeURIComponent=1&step=1&firstin=1&off=1&isQuery=Y&TYPEK=otc&year=115&season=02", "Mozilla/5.0", TimeSpan.FromSeconds(90), ct); }
+            catch (Exception ex) { Console.WriteLine($"    重試 POST：{ex.Message}"); await Task.Delay(3000); }
+        }
+        r2 ??= await BcHttps.SendAsync("https://mopsov.twse.com.tw/mops/web/ajax_t163sb04", "encodeURIComponent=1&step=1&firstin=1&off=1&isQuery=Y&TYPEK=otc&year=115&season=02", "Mozilla/5.0", TimeSpan.FromSeconds(90), ct);
         var eps = MopsParser.ParseEps(Encoding.UTF8.GetString(r2.Body), 2026, 2, "上櫃");
         Check(r2.Status == 200 && eps.Count > 700, "相容模式 TLS POST 查詢 EPS", $"HTTP {r2.Status}，{eps.Count} 家");
     }
@@ -164,10 +171,10 @@ if (!offlineOnly)
         Check(rev.Any(r => r.Name.Contains("KY")), "包含 KY 公司（國外公司頁面）");
 
         var sw = Stopwatch.StartNew();
-        var data = await ds.LoadAllAsync(14, 6, false, true, new Progress<ProgressInfo>(p => Console.WriteLine($"    {p.Done}/{p.Total} {p.Message}")), ct);
+        var data = await ds.LoadAllAsync(26, 9, false, true, new Progress<ProgressInfo>(p => Console.WriteLine($"    {p.Done}/{p.Total} {p.Message}")), ct);
         Console.WriteLine($"    mopsov 使用相容模式 TLS：{DataService.UsingFallbackTls("mopsov.twse.com.tw")}");
         Console.WriteLine($"    首次下載耗時 {sw.Elapsed.TotalSeconds:0} 秒；警告：{string.Join("；", data.Warnings)}");
-        Check(data.AvailableMonths().Count >= 13, "下載 14 個月營收", $"{data.AvailableMonths().Count} 個月");
+        Check(data.AvailableMonths().Count >= 25, "下載 26 個月營收", $"{data.AvailableMonths().Count} 個月");
         var epsQ = data.Eps.Select(e => e.Year * 10 + e.Quarter).Distinct().OrderByDescending(x => x).ToList();
         Check(epsQ.Count >= 4, "下載多季 EPS", string.Join(",", epsQ));
         var e2330 = data.Eps.Where(e => e.Code == "2330").OrderByDescending(e => e.Year * 10 + e.Quarter).FirstOrDefault();
@@ -181,8 +188,8 @@ if (!offlineOnly)
         Check(data.Prices.Values.Count(p => p.PE != null) > 1000, "本益比筆數", $"{data.Prices.Values.Count(p => p.PE != null)}");
 
         sw.Restart();
-        var data2 = await ds.LoadAllAsync(14, 6, false, true, null, ct);
-        Check(sw.Elapsed.TotalSeconds < 10 && data2.Revenues.Count == data.Revenues.Count, "第二次從快取讀取", $"{sw.Elapsed.TotalSeconds:0.0} 秒");
+        var data2 = await ds.LoadAllAsync(26, 9, false, true, null, ct);
+        Check(sw.Elapsed.TotalSeconds < 30 && data2.Revenues.Count == data.Revenues.Count, "第二次從快取讀取", $"{sw.Elapsed.TotalSeconds:0.0} 秒");
 
         Console.WriteLine("\n== 3. 真實資料篩選 ==");
         var all = Screener.Compute(data.RevenueByCode(), data.EpsByCode(), data.LatestRevenueMonth, data.Prices);
@@ -192,6 +199,11 @@ if (!offlineOnly)
             Console.WriteLine($"    2330: 年增 {t.YoY}% 月增 {t.MoM}% 連續年增 {t.YoYPositiveStreak} 月 創{t.HighMonths}月新高 單季EPS {t.QEps}({t.EpsQuarterLabel}) 年增 {t.QEpsYoY}% 近四季EPS {t.Eps4Q} PE {t.PE} PEG {t.PEG}");
         Check(t != null && t.QEps > 0 && t.Eps4Q > 0, "台積電單季/近四季 EPS 已計算");
         Check(all.Count(x => x.Eps4Q != null) > 1200, "近四季 EPS 可計算的家數", $"{all.Count(x => x.Eps4Q != null)}");
+        Check(all.Count(x => x.Eps4QYoY != null || x.Eps4QYoYTurn) > 1200, "近四季 EPS 年增可計算的家數", $"{all.Count(x => x.Eps4QYoY != null || x.Eps4QYoYTurn)}");
+        Check(all.Count(x => x.PEG != null) > 300, "PEG 可計算的家數", $"{all.Count(x => x.PEG != null)}");
+        Check(all.Count(x => x.HighMonths >= 24) > 30, "創 24 個月新高家數", $"{all.Count(x => x.HighMonths >= 24)}");
+        var capped = all.Where(m => Screener.Match(m, new ScreenCriteria { UseYoY = true, YoYMin = 20, UseYoYMax = true, YoYMax = 500, UseStreak = false })).ToList();
+        Check(capped.Count > 0 && capped.All(m => m.YoY <= 500 && m.YoY >= 20), "年增率上限排除極端值", $"{capped.Count} 檔");
 
         foreach (var preset in AppSettings.BuiltInPresets())
         {

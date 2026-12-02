@@ -56,6 +56,7 @@ public class DataService
         var file = RevFile(year, month);
         if (!forceRefresh && File.Exists(file) && !IsStale(file, year, month))
             return Load<List<MonthlyRevenue>>(file);
+        if (!forceRefresh && !File.Exists(file) && RecentlyMissing(file, TimeSpan.FromHours(3))) return null;
 
         var all = new List<MonthlyRevenue>();
         int roc = year - 1911;
@@ -71,7 +72,7 @@ public class DataService
         }
         // 主要來源失敗時，最新月份改用證交所/櫃買 OpenAPI
         if (all.Count == 0) all = await GetRevenueFromOpenApiAsync(year, month, ct);
-        if (all.Count == 0) return File.Exists(file) ? Load<List<MonthlyRevenue>>(file) : null;
+        if (all.Count == 0) { MarkMissing(file); return File.Exists(file) ? Load<List<MonthlyRevenue>>(file) : null; }
         all = all.GroupBy(r => r.Code).Select(g => g.First()).ToList();
         Save(file, all);
         return all;
@@ -149,6 +150,7 @@ public class DataService
         var file = EpsFile(year, quarter);
         if (!forceRefresh && File.Exists(file) && !IsEpsStale(file, year, quarter))
             return Load<List<QuarterEps>>(file);
+        if (!forceRefresh && !File.Exists(file) && RecentlyMissing(file, TimeSpan.FromHours(12))) return null;
 
         var all = new List<QuarterEps>();
         foreach (var (folder, market) in Markets)
@@ -169,7 +171,7 @@ public class DataService
             if (html != null) all.AddRange(MopsParser.ParseEps(html, year, quarter, market));
             await Task.Delay(2500, ct); // 避免被公開資訊觀測站封鎖
         }
-        if (all.Count == 0) return File.Exists(file) ? Load<List<QuarterEps>>(file) : null;
+        if (all.Count == 0) { MarkMissing(file); return File.Exists(file) ? Load<List<QuarterEps>>(file) : null; }
         Save(file, all);
         return all;
     }
@@ -226,7 +228,8 @@ public class DataService
         var monthsList = new List<(int Y, int M)>();
         var d = new DateTime(ly, lm, 1);
         for (int i = 0; i < months; i++, d = d.AddMonths(-1)) monthsList.Add((d.Year, d.Month));
-        var quarters = CandidateQuarters(epsQuarters + 2);
+        // 計算「近四季 EPS 年增」需 8 個單季，單季需前一季累計值，故至少往回抓 11 季
+        var quarters = CandidateQuarters(Math.Max(epsQuarters, 9) + 2);
         int total = monthsList.Count + quarters.Count + (withPrice ? 1 : 0), done = 0;
 
         // 營收：同時 2 個連線
@@ -337,6 +340,11 @@ public class DataService
             return Encoding.GetEncoding(950);
         return Encoding.UTF8;
     }
+
+    /// <summary>尚未公布的月份/季別記錄一下，短時間內不重複查詢</summary>
+    static void MarkMissing(string file) { try { File.WriteAllText(file + ".miss", DateTime.Now.ToString("O")); } catch { } }
+    static bool RecentlyMissing(string file, TimeSpan ttl) =>
+        File.Exists(file + ".miss") && DateTime.Now - File.GetLastWriteTime(file + ".miss") < ttl;
 
     static T? Load<T>(string file)
     {

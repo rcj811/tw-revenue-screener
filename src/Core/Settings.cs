@@ -55,7 +55,7 @@ public class AppSettings
     public static List<Preset> BuiltInPresets() => new()
     {
         new Preset { Name = "營收高成長（年增≥20%、連3月年增≥10%）", Criteria = new ScreenCriteria
-            { UseYoY = true, YoYMin = 20, UseStreak = true, StreakMonths = 3, StreakYoYMin = 10 } },
+            { UseYoY = true, YoYMin = 20, UseYoYMax = true, YoYMax = 500, UseStreak = true, StreakMonths = 3, StreakYoYMin = 10 } },
         new Preset { Name = "營收創12個月新高", Criteria = new ScreenCriteria
             { UseYoY = true, YoYMin = 10, UseStreak = false, UseHigh = true, HighMonths = 12, UseRevenueMin = true, RevenueMinYi = 1 } },
         new Preset { Name = "營收創24月新高＋連3月年增＞5%（小型成長股）", Criteria = new ScreenCriteria

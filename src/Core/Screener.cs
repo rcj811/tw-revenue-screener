@@ -187,6 +187,7 @@ public static class Screener
             if (!m.Code.Contains(kw) && !m.Name.Contains(kw)) return false;
         }
         if (c.UseYoY && !(m.YoY >= c.YoYMin)) return false;
+        if (c.UseYoYMax && !(m.YoY <= c.YoYMax)) return false;
         if (c.UseMoM && !(m.MoM >= c.MoMMin)) return false;
         if (c.UseCumYoY && !(m.CumYoY >= c.CumYoYMin)) return false;
         if (c.UseStreak && YoYStreak(m.RevenueHistory, c.StreakYoYMin) < c.StreakMonths) return false;

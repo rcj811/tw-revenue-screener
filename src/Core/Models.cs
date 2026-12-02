@@ -92,6 +92,7 @@ public class ScreenCriteria
     public string CodeOrNameKeyword { get; set; } = "";
 
     public bool UseYoY { get; set; } = true;       public decimal YoYMin { get; set; } = 20;
+    public bool UseYoYMax { get; set; }            public decimal YoYMax { get; set; } = 500;   // 排除基期過低的極端值
     public bool UseMoM { get; set; }               public decimal MoMMin { get; set; } = 0;
     public bool UseCumYoY { get; set; }            public decimal CumYoYMin { get; set; } = 10;
     public bool UseStreak { get; set; } = true;    public int StreakMonths { get; set; } = 3; public decimal StreakYoYMin { get; set; } = 10;
