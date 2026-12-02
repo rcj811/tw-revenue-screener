@@ -51,31 +51,53 @@ public class DataService
     string RevFile(int y, int m) => Path.Combine(CacheDir, $"rev_{y}{m:00}.json");
 
     /// <summary>某月份全部上市櫃營收（含國內 _0 與國外/KY _1 公司）。回傳 null 表示尚未公布或下載失敗。</summary>
-    public async Task<List<MonthlyRevenue>?> GetRevenueMonthAsync(int year, int month, bool forceRefresh, CancellationToken ct)
+    public async Task<List<MonthlyRevenue>?> GetRevenueMonthAsync(int year, int month, bool forceRefresh, CancellationToken ct) =>
+        (await FetchRevenueMonthAsync(year, month, forceRefresh, ct)).Data;
+
+    /// <summary>Complete=false 表示有頁面下載失敗，資料不完整且不會寫入快取（下次會重抓）</summary>
+    public async Task<(List<MonthlyRevenue>? Data, bool Complete)> FetchRevenueMonthAsync(int year, int month, bool forceRefresh, CancellationToken ct)
     {
         var file = RevFile(year, month);
         if (!forceRefresh && File.Exists(file) && !IsStale(file, year, month))
-            return Load<List<MonthlyRevenue>>(file);
-        if (!forceRefresh && !File.Exists(file) && RecentlyMissing(file, TimeSpan.FromHours(3))) return null;
+            return (Load<List<MonthlyRevenue>>(file), true);
+        if (!forceRefresh && !File.Exists(file) && RecentlyMissing(file, TimeSpan.FromHours(3))) return (null, true);
 
         var all = new List<MonthlyRevenue>();
+        bool complete = true;
         int roc = year - 1911;
         foreach (var (folder, market) in Markets)
         {
             foreach (var kind in new[] { 0, 1 })
             {
                 var url = $"{MopsHost}/nas/t21/{folder}/t21sc03_{roc}_{month}_{kind}.html";
-                var html = await GetStringAsync(url, null, ct);
-                if (html == null) continue;
-                all.AddRange(MopsParser.ParseRevenue(html, year, month, market));
+                try
+                {
+                    var html = await GetStringAsync(url, null, ct);
+                    if (html != null) all.AddRange(MopsParser.ParseRevenue(html, year, month, market));
+                }
+                catch (DownloadFailedException) { complete = false; }
             }
         }
         // 主要來源失敗時，最新月份改用證交所/櫃買 OpenAPI
-        if (all.Count == 0) all = await GetRevenueFromOpenApiAsync(year, month, ct);
-        if (all.Count == 0) { MarkMissing(file); return File.Exists(file) ? Load<List<MonthlyRevenue>>(file) : null; }
+        if (all.Count == 0)
+        {
+            var api = await GetRevenueFromOpenApiAsync(year, month, ct);
+            if (api.Count > 1500) { all = api; complete = true; }
+        }
+        var cached = File.Exists(file) ? Load<List<MonthlyRevenue>>(file) : null;
+        if (all.Count == 0)
+        {
+            if (complete) MarkMissing(file);
+            return (cached, complete || cached != null);
+        }
         all = all.GroupBy(r => r.Code).Select(g => g.First()).ToList();
+        if (!complete)
+        {
+            Log?.Invoke($"{year}/{month:00} 營收部分頁面下載失敗，暫不寫入快取");
+            return cached != null && cached.Count >= all.Count ? (cached, true) : (all, false);
+        }
         Save(file, all);
-        return all;
+        return (all, true);
     }
 
     /// <summary>最近 2 個月的資料可能還有公司陸續申報，快取超過 6 小時就重抓</summary>
@@ -94,7 +116,8 @@ public class DataService
         string want = $"{year - 1911}{month:00}";
         foreach (var (url, market) in srcs)
         {
-            var json = await GetStringAsync(url, null, ct, Encoding.UTF8);
+            string? json;
+            try { json = await GetStringAsync(url, null, ct, Encoding.UTF8); } catch (DownloadFailedException) { continue; }
             if (json == null) continue;
             try
             {
@@ -145,35 +168,55 @@ public class DataService
 
     string EpsFile(int y, int q) => Path.Combine(CacheDir, $"eps_{y}Q{q}.json");
 
-    public async Task<List<QuarterEps>?> GetEpsQuarterAsync(int year, int quarter, bool forceRefresh, CancellationToken ct)
+    public async Task<List<QuarterEps>?> GetEpsQuarterAsync(int year, int quarter, bool forceRefresh, CancellationToken ct) =>
+        (await FetchEpsQuarterAsync(year, quarter, forceRefresh, ct)).Data;
+
+    public async Task<(List<QuarterEps>? Data, bool Complete)> FetchEpsQuarterAsync(int year, int quarter, bool forceRefresh, CancellationToken ct)
     {
         var file = EpsFile(year, quarter);
         if (!forceRefresh && File.Exists(file) && !IsEpsStale(file, year, quarter))
-            return Load<List<QuarterEps>>(file);
-        if (!forceRefresh && !File.Exists(file) && RecentlyMissing(file, TimeSpan.FromHours(12))) return null;
+            return (Load<List<QuarterEps>>(file), true);
+        if (!forceRefresh && !File.Exists(file) && RecentlyMissing(file, TimeSpan.FromHours(12))) return (null, true);
 
         var all = new List<QuarterEps>();
+        bool complete = true;
         foreach (var (folder, market) in Markets)
         {
             var form = $"encodeURIComponent=1&step=1&firstin=1&off=1&isQuery=Y&TYPEK={folder}&year={year - 1911}&season={quarter:00}";
-            string? html = null;
-            for (int attempt = 0; attempt < 4; attempt++)
+            try
             {
-                html = await GetStringAsync($"{MopsHost}/mops/web/ajax_t163sb04", form, ct, Encoding.UTF8);
-                if (html != null && (html.Contains("頻繁") || html.Contains("Overrun") || html.Contains("過量")))
+                string? html = null;
+                for (int attempt = 0; attempt < 4; attempt++)
                 {
-                    Log?.Invoke("公開資訊觀測站要求放慢查詢速度，等待後重試…");
-                    await Task.Delay(8000 * (attempt + 1), ct);
-                    continue;
+                    html = await GetStringAsync($"{MopsHost}/mops/web/ajax_t163sb04", form, ct, Encoding.UTF8);
+                    if (html != null && (html.Contains("頻繁") || html.Contains("Overrun") || html.Contains("過量")))
+                    {
+                        Log?.Invoke("公開資訊觀測站要求放慢查詢速度，等待後重試…");
+                        await Task.Delay(8000 * (attempt + 1), ct);
+                        html = null;
+                        continue;
+                    }
+                    break;
                 }
-                break;
+                if (html == null) complete = false;
+                else all.AddRange(MopsParser.ParseEps(html, year, quarter, market));
             }
-            if (html != null) all.AddRange(MopsParser.ParseEps(html, year, quarter, market));
+            catch (DownloadFailedException) { complete = false; }
             await Task.Delay(2500, ct); // 避免被公開資訊觀測站封鎖
         }
-        if (all.Count == 0) { MarkMissing(file); return File.Exists(file) ? Load<List<QuarterEps>>(file) : null; }
+        var cached = File.Exists(file) ? Load<List<QuarterEps>>(file) : null;
+        if (all.Count == 0)
+        {
+            if (complete) MarkMissing(file);
+            return (cached, complete || cached != null);
+        }
+        if (!complete)
+        {
+            Log?.Invoke($"{year}Q{quarter} EPS 部分市場下載失敗，暫不寫入快取");
+            return cached != null && cached.Count >= all.Count ? (cached, true) : (all, false);
+        }
         Save(file, all);
-        return all;
+        return (all, true);
     }
 
     /// <summary>最近兩季的財報可能還有公司陸續公布，快取超過 12 小時就重抓</summary>
@@ -206,7 +249,14 @@ public class DataService
         if (!forceRefresh && File.Exists(file) && DateTime.Now - File.GetLastWriteTime(file) < TimeSpan.FromHours(4))
             return Load<Dictionary<string, PriceInfo>>(file) ?? new();
         var dict = new Dictionary<string, PriceInfo>();
-        try { await PriceSource.FillAsync(dict, u => GetStringAsync(u, null, ct, Encoding.UTF8)); }
+        try
+        {
+            await PriceSource.FillAsync(dict, async u =>
+            {
+                try { return await GetStringAsync(u, null, ct, Encoding.UTF8); }
+                catch (DownloadFailedException) { return null; }
+            });
+        }
         catch (Exception ex) { Log?.Invoke("股價下載失敗：" + ex.Message); }
         if (dict.Count > 0) Save(file, dict);
         else if (File.Exists(file)) return Load<Dictionary<string, PriceInfo>>(file) ?? new();
@@ -232,34 +282,59 @@ public class DataService
         var quarters = CandidateQuarters(Math.Max(epsQuarters, 9) + 2);
         int total = monthsList.Count + quarters.Count + (withPrice ? 1 : 0), done = 0;
 
-        // 營收：同時 2 個連線
+        // 營收：同時 2 個連線；下載不完整的月份最後再重試一次
+        var revByMonth = new Dictionary<(int, int), List<MonthlyRevenue>>();
+        var failedMonths = new List<(int Y, int M)>();
         using var sem = new SemaphoreSlim(2);
         var tasks = monthsList.Select(async ym =>
         {
             await sem.WaitAsync(ct);
             try
             {
-                var list = await GetRevenueMonthAsync(ym.Y, ym.M, forceRefresh, ct);
+                var (list, complete) = await FetchRevenueMonthAsync(ym.Y, ym.M, forceRefresh, ct);
                 lock (data)
                 {
-                    if (list != null) data.Revenues.AddRange(list);
-                    else data.Warnings.Add($"{ym.Y}/{ym.M:00} 營收下載失敗");
+                    if (list != null) revByMonth[ym] = list;
+                    if (!complete || list == null) failedMonths.Add(ym);
                     done++;
-                    progress?.Report(new ProgressInfo(done, total, $"營收 {ym.Y}/{ym.M:00}（{list?.Count ?? 0} 家）"));
+                    progress?.Report(new ProgressInfo(done, total, $"營收 {ym.Y}/{ym.M:00}（{list?.Count ?? 0} 家）{(complete ? "" : " ⚠不完整")}"));
                 }
             }
             finally { sem.Release(); }
         }).ToList();
         await Task.WhenAll(tasks);
 
+        var epsByQ = new Dictionary<(int, int), List<QuarterEps>>();
+        var failedQ = new List<(int Y, int Q)>();
         foreach (var (y, q) in quarters)
         {
             ct.ThrowIfCancellationRequested();
-            var list = await GetEpsQuarterAsync(y, q, forceRefresh, ct);
-            if (list != null) data.Eps.AddRange(list);
+            var (list, complete) = await FetchEpsQuarterAsync(y, q, forceRefresh, ct);
+            if (list != null) epsByQ[(y, q)] = list;
+            if (!complete) failedQ.Add((y, q));
             done++;
-            progress?.Report(new ProgressInfo(done, total, $"EPS {y}Q{q}（{list?.Count ?? 0} 家）"));
+            progress?.Report(new ProgressInfo(done, total, $"EPS {y}Q{q}（{list?.Count ?? 0} 家）{(complete ? "" : " ⚠不完整")}"));
         }
+
+        if (failedMonths.Count + failedQ.Count > 0)
+        {
+            Log?.Invoke($"重試下載不完整的資料：{failedMonths.Count} 個月、{failedQ.Count} 季");
+            await Task.Delay(5000, ct);
+            foreach (var ym in failedMonths)
+            {
+                var (list, complete) = await FetchRevenueMonthAsync(ym.Y, ym.M, true, ct);
+                if (list != null && (!revByMonth.TryGetValue(ym, out var old) || list.Count >= old.Count)) revByMonth[ym] = list;
+                if (!complete) data.Warnings.Add($"{ym.Y}/{ym.M:00} 營收下載不完整（{list?.Count ?? 0} 家），下次更新會再補抓");
+            }
+            foreach (var yq in failedQ)
+            {
+                var (list, complete) = await FetchEpsQuarterAsync(yq.Y, yq.Q, true, ct);
+                if (list != null && (!epsByQ.TryGetValue(yq, out var old) || list.Count >= old.Count)) epsByQ[yq] = list;
+                if (!complete) data.Warnings.Add($"{yq.Y}Q{yq.Q} EPS 下載不完整（{list?.Count ?? 0} 家），下次更新會再補抓");
+            }
+        }
+        foreach (var l in revByMonth.Values) data.Revenues.AddRange(l);
+        foreach (var l in epsByQ.Values) data.Eps.AddRange(l);
 
         if (withPrice)
         {
@@ -330,7 +405,7 @@ public class DataService
                 await Task.Delay(3000 * (attempt + 1), ct);
             }
         }
-        return null;
+        throw new DownloadFailedException(url);
     }
 
     static Encoding DetectEncoding(byte[] bytes, string? headerCharset)
@@ -358,6 +433,11 @@ public class DataService
         File.WriteAllText(tmp, JsonSerializer.Serialize(obj, JsonOpt), Encoding.UTF8);
         File.Move(tmp, file, true);
     }
+}
+
+public class DownloadFailedException : Exception
+{
+    public DownloadFailedException(string url) : base("下載失敗：" + url) { }
 }
 
 public class LoadedData
