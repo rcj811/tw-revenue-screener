@@ -7,33 +7,19 @@ jobs:
   probe:
     runs-on: ubuntu-latest
     steps:
-      - name: probe
+      - name: headers
         run: |
           set +e +o pipefail
-          UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36"
-          get() {
-            echo "===== $1 $2"
-            curl -sL -m 40 -A "$UA" -o body.bin -w "status: %{http_code} %{size_download} %{content_type}\n" "$2"
-            echo "--- big5->utf8 ---"; iconv -f BIG5-HKSCS -t UTF-8 -c body.bin 2>/dev/null | head -c 2500; echo
-            echo "--- raw ---"; head -c 1500 body.bin | tr -d '\000'; echo
-          }
-          post() {
-            echo "===== POST $1 $2 [$3]"
-            curl -sL -m 60 -A "$UA" -o body.bin -w "status: %{http_code} %{size_download} %{content_type}\n" -d "$3" "$2"
-            head -c 2500 body.bin; echo
-            echo "--- table snippet ---"; grep -o '<table.\{0,1500\}' body.bin | head -c 3000; echo
-            echo "--- eps grep ---"; grep -o '每股盈餘.\{0,40\}' body.bin | head -3
-            echo "tr count:"; grep -o '<tr' body.bin | wc -l
-          }
-          get rev_mopsov_sii https://mopsov.twse.com.tw/nas/t21/sii/t21sc03_115_10_0.html
-          get rev_mopsov_otc https://mopsov.twse.com.tw/nas/t21/otc/t21sc03_115_10_0.html
-          get rev_mops_sii https://mops.twse.com.tw/nas/t21/sii/t21sc03_115_10_0.html
-          post eps_mopsov https://mopsov.twse.com.tw/mops/web/ajax_t163sb04 "encodeURIComponent=1&step=1&firstin=1&off=1&isQuery=Y&TYPEK=sii&year=115&season=02"
-          post eps_mops https://mops.twse.com.tw/mops/web/ajax_t163sb04 "encodeURIComponent=1&step=1&firstin=1&off=1&isQuery=Y&TYPEK=sii&year=115&season=02"
-          get twse_rev https://openapi.twse.com.tw/v1/opendata/t187ap05_L
-          get twse_eps https://openapi.twse.com.tw/v1/opendata/t187ap14_L
-          get tpex_rev https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap05_O
-          get tpex_eps https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap14_O
-          get finmind "https://api.finmindtrade.com/api/v4/data?dataset=TaiwanStockMonthRevenue&data_id=2330&start_date=2026-06-01"
-          get finmind_all "https://api.finmindtrade.com/api/v4/data?dataset=TaiwanStockMonthRevenue&start_date=2026-10-01"
+          for t in sii otc; do
+            curl -sL -m 120 -A "Mozilla/5.0" -d "encodeURIComponent=1&step=1&firstin=1&off=1&isQuery=Y&TYPEK=$t&year=115&season=03" https://mopsov.twse.com.tw/mops/web/ajax_t163sb04 -o b.html
+            echo "== $t"; python3 - <<'PY'
+          import re
+          h=open('b.html',encoding='utf-8',errors='ignore').read()
+          for t in h.split('<table')[1:]:
+              ths=[re.sub('<[^>]+>','',x).strip() for x in re.findall(r'<th[^>]*>(.*?)</th>',t,re.S)]
+              if ths: print(len(ths), ' | '.join(ths))
+          m=re.search(r"<td[^>]*>\s*6669\s*</td>(.*?)</tr>",h,re.S)
+          if m: print('6669:', [re.sub('<[^>]+>','',x).strip() for x in re.findall(r'<td[^>]*>(.*?)</td>',m.group(1),re.S)])
+          PY
+          done
           exit 0
