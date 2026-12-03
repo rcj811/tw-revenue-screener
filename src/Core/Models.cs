@@ -94,6 +94,11 @@ public class StockMetrics
     public decimal? QNetIncome { get; set; }          // 最新單季歸屬母公司淨利（千元）
     public decimal? ShareChange { get; set; }         // 股本變動%（以淨利/EPS 推算的股數，與去年同季比）
     public bool GrowthByNetIncome { get; set; }       // 成長率是否以淨利計算
+    public decimal? LatestShares { get; set; }        // 最新季別隱含股數（千股）
+
+    /// <summary>依最新股數還原的單季 EPS（單季淨利 ÷ 最新股數），股本變動前後可直接比較</summary>
+    public decimal? RestatedEps(QuarterPoint q) =>
+        LatestShares is decimal sh && sh != 0 && q.NetIncome is decimal ni ? Math.Round(ni / sh, 2) : null;
 
     // 給明細視窗用
     public List<MonthlyRevenue> RevenueHistory { get; set; } = new();

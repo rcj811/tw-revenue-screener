@@ -123,6 +123,8 @@ Console.WriteLine("== 1. 計算邏輯（假資料）==");
     Check(D1.Eps4Q == 4.6m, "近四季 EPS = 近四季淨利 920 ÷ 最新股數 200", $"{D1.Eps4Q}");
     Check(D1.QEpsQoQ == 60m, "單季淨利季增 (320 vs 200)", $"{D1.QEpsQoQ}");
     Check(D1.YearEpsGrowth == null && D1.LastFullYear == 2025, "只有一個完整年度時年度成長為空");
+    Check(D1.LatestShares == 200m && D1.RestatedEps(D1.QuarterEpsHistory.First(q => q.Year == 2025 && q.Quarter == 3)) == 1.0m,
+        "依最新股數還原 EPS（2025Q3 淨利 200 ÷ 200 千股 = 1.0）");
     var D2 = Screener.Compute(revD, epsD, 202610, null, false).Single();
     Check(D2.QEpsYoY == -20m, "關閉淨利模式時以 EPS 計算 (1.6 vs 2.0)", $"{D2.QEpsYoY}");
 
@@ -131,6 +133,13 @@ Console.WriteLine("== 1. 計算邏輯（假資料）==");
                "<tr class='even'><td>6669</td><td>緯穎</td><td>989,278,016</td><td>52,447,797</td><td>53,320,202</td><td>94.04</td></tr></table>";
     var pe = MopsParser.ParseEps(html, 2026, 3, "上市").Single();
     Check(pe.CumEps == 94.04m && pe.CumNetIncome == 52447797m, "解析 EPS 與歸屬母公司淨利", $"{pe.CumEps} / {pe.CumNetIncome}");
+
+    var rss = "<?xml version=\"1.0\"?><rss><channel><item><title>緯穎Q3獲利創高 - 經濟日報</title><link>https://news.google.com/rss/articles/abc</link>" +
+              "<pubDate>Wed, 03 Dec 2026 01:30:00 GMT</pubDate><source url=\"https://money.udn.com\">經濟日報</source></item>" +
+              "<item><title>無連結</title><link></link></item></channel></rss>";
+    var news = NewsService.Parse(rss);
+    Check(news.Count == 1 && news[0].Title == "緯穎Q3獲利創高" && news[0].Source == "經濟日報" && news[0].Published?.ToUniversalTime() == new DateTime(2026, 12, 3, 1, 30, 0, DateTimeKind.Utc),
+        "解析新聞 RSS（標題去來源、時間）", news.Count > 0 ? $"{news[0].Title} / {news[0].Source} / {news[0].Published}" : "");
 
     var sorted = Sorter.Sort(ms, "QEps", true);
     Check(sorted[0].Code == "1111" && sorted[^1].Code == "2222", "排序（空值排最後）", string.Join(",", sorted.Select(s => s.Code)));
@@ -179,6 +188,15 @@ if (!offlineOnly)
         Check(r2.Status == 200 && eps.Count > 700, "相容模式 TLS POST 查詢 EPS", $"HTTP {r2.Status}，{eps.Count} 家");
     }
     catch (Exception ex) { Check(false, "相容模式 TLS", ex.ToString()); }
+
+    try
+    {
+        var n2330 = await NewsService.GetAsync("2330", "台積電", ct);
+        Check(n2330.Count >= 5 && n2330.All(n => n.Link.StartsWith("http")) && n2330.Any(n => n.Title.Contains("台積")), "抓取個股新聞（台積電）", $"{n2330.Count} 則，最新：{n2330.FirstOrDefault()?.Title}（{n2330.FirstOrDefault()?.Source} {NewsService.Ago(n2330.FirstOrDefault()?.Published)}）");
+        var nKy = await NewsService.GetAsync("6669", "緯穎", ct);
+        Check(nKy.Count >= 5, "抓取個股新聞（緯穎）", $"{nKy.Count} 則");
+    }
+    catch (Exception ex) { Check(false, "抓取個股新聞", ex.Message); }
 
     var latest = await ds.FindLatestRevenueMonthAsync(ct);
     Check(latest != null, "找到最新營收月份", latest == null ? "" : $"{latest.Value.Year}/{latest.Value.Month}");

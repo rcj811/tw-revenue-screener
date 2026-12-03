@@ -14,6 +14,7 @@ public class DetailForm : Form
     public event Action<string, bool>? WatchChanged;
     public int RevenueRows { get; }
     public int EpsRows { get; }
+    public bool RestatedChart { get; }
 
     public DetailForm(StockMetrics s, bool inWatch)
     {
@@ -41,12 +42,15 @@ public class DetailForm : Form
             Line = hist.Select(r => Screener.YoYOf(r) is decimal y ? (double?)y : null).ToList(),
         };
         var eh = s.QuarterEpsHistory.Skip(Math.Max(0, s.QuarterEpsHistory.Count - 12)).ToList();
+        // 股本有變動時，圖表改用「依最新股數還原」的 EPS，前後季才能比較
+        bool restate = s.ShareChange is decimal chg && Math.Abs(chg) >= 3 && eh.All(e => s.RestatedEps(e) != null);
         var epsChart = new BarLineChart
         {
-            Dock = DockStyle.Fill, Title = "單季 EPS（元）",
+            Dock = DockStyle.Fill, Title = restate ? $"單季 EPS（元，依最新股數還原；股本變動 {s.ShareChange:+0.#;-0.#}%）" : "單季 EPS（元）",
             Labels = eh.Select(e => $"{e.Year % 100}Q{e.Quarter}").ToList(),
-            Bars = eh.Select(e => (double)e.Eps).ToList(),
+            Bars = eh.Select(e => (double)(restate ? s.RestatedEps(e)!.Value : e.Eps)).ToList(),
         };
+        RestatedChart = restate;
 
         // 營收明細表
         var revGrid = MakeGrid();
@@ -57,7 +61,7 @@ public class DetailForm : Form
         RevenueRows = revGrid.Rows.Count;
 
         var epsGrid = MakeGrid();
-        epsGrid.Columns.Add("q", "季別"); epsGrid.Columns.Add("eps", "單季EPS"); epsGrid.Columns.Add("ni", "淨利(百萬)");
+        epsGrid.Columns.Add("q", "季別"); epsGrid.Columns.Add("eps", "單季EPS"); epsGrid.Columns.Add("adj", "還原EPS"); epsGrid.Columns.Add("ni", "淨利(百萬)");
         epsGrid.Columns.Add("yoy", s.GrowthByNetIncome ? "淨利年增%" : "EPS年增%"); epsGrid.Columns.Add("qoq", s.GrowthByNetIncome ? "淨利季增%" : "EPS季增%");
         var basis = s.QuarterEpsHistory.ToDictionary(e => e.Year * 4 + e.Quarter - 1,
             e => s.GrowthByNetIncome && e.NetIncome is decimal ni ? ni : e.Eps);
@@ -66,7 +70,7 @@ public class DetailForm : Form
             int k = e.Year * 4 + e.Quarter - 1;
             decimal cur = basis[k];
             string G(int pk) => basis.TryGetValue(pk, out var p) ? (p > 0 ? F(Math.Round((cur - p) / p * 100, 2)) : (cur > 0 ? "轉盈" : "")) : "";
-            epsGrid.Rows.Add($"{e.Year}Q{e.Quarter}", e.Eps.ToString("0.00"), e.NetIncome is decimal n ? (n / 1000m).ToString("N0") : "", G(k - 4), G(k - 1));
+            epsGrid.Rows.Add($"{e.Year}Q{e.Quarter}", e.Eps.ToString("0.00"), s.RestatedEps(e)?.ToString("0.00") ?? "", e.NetIncome is decimal n ? (n / 1000m).ToString("N0") : "", G(k - 4), G(k - 1));
         }
         EpsRows = epsGrid.Rows.Count;
 
@@ -96,7 +100,7 @@ public class DetailForm : Form
         };
         g.CellFormatting += (_, e) =>
         {
-            if (e.ColumnIndex < 2 || e.Value is not string sv || g.Columns[e.ColumnIndex].HeaderText.Contains("百萬")) return;
+            if (e.ColumnIndex < 2 || e.Value is not string sv || g.Columns[e.ColumnIndex].HeaderText.Contains("百萬") || g.Columns[e.ColumnIndex].HeaderText is "單季EPS" or "還原EPS") return;
             if (sv == "轉盈") e.CellStyle!.ForeColor = Color.Firebrick;
             else if (decimal.TryParse(sv, out var v)) e.CellStyle!.ForeColor = v > 0 ? Color.Firebrick : v < 0 ? Color.ForestGreen : Color.Black;
         };

@@ -35,7 +35,7 @@ public class MainForm : Form
     readonly CheckBox chkForce = new() { Text = "強制重新下載", AutoSize = true };
     readonly NumericUpDown numHistory = new() { Minimum = 13, Maximum = 72, Width = 50 };
     readonly CheckBox chkPrice = new() { Text = "含股價/本益比", AutoSize = true };
-    readonly ComboBox cboMonth = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 95 };
+    readonly ComboBox cboMonth = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 150 };
     readonly ComboBox cboPreset = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 300 };
     readonly Button btnApplyPreset = new() { Text = "套用策略", AutoSize = true };
     readonly Button btnSavePreset = new() { Text = "另存策略", AutoSize = true };
@@ -64,6 +64,7 @@ public class MainForm : Form
         Text = "台股營收成長選股 v1.0";
         Font = new Font("Microsoft JhengHei UI", 9.5f);
         Width = 1500; Height = 900;
+        WindowState = FormWindowState.Maximized;
         StartPosition = FormStartPosition.CenterScreen;
         BuildUi();
         LoadCriteriaToUi();
@@ -97,7 +98,12 @@ public class MainForm : Form
 
         var rightSplit = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Horizontal };
         SetupGrid();
-        rightSplit.Panel1.Controls.Add(grid);
+        // 結果表格右側：個股新聞
+        var newsSplit = new SplitContainer { Dock = DockStyle.Fill, FixedPanel = FixedPanel.Panel2 };
+        newsSplit.Panel1.Controls.Add(grid);
+        newsSplit.Panel2.Controls.Add(BuildNewsPanel());
+        rightSplit.Panel1.Controls.Add(newsSplit);
+        Load += (_, _) => { try { newsSplit.SplitterDistance = Math.Max(300, newsSplit.Width - 430); } catch { } };
         var logBox = new GroupBox { Text = "下載紀錄", Dock = DockStyle.Fill };
         logBox.Controls.Add(txtLog);
         rightSplit.Panel2.Controls.Add(logBox);
@@ -120,6 +126,7 @@ public class MainForm : Form
 
         btnUpdate.Click += async (_, _) => await UpdateDataAsync();
         cboMonth.SelectedIndexChanged += (_, _) => { if (!loadingUi) RecomputeMetrics(); };
+        cboMonth.SelectionChangeCommitted += (_, _) => userPickedMonth = true;
         btnApplyPreset.Click += (_, _) => ApplyPreset();
         cboPreset.SelectionChangeCommitted += (_, _) => ApplyPreset();
         btnSavePreset.Click += (_, _) => SavePreset();
@@ -295,6 +302,8 @@ public class MainForm : Form
             if (cboSort.SelectedIndex == idx) chkDesc.Checked = !chkDesc.Checked;
             else { cboSort.SelectedIndex = idx; }
         };
+        newsTimer.Tick += async (_, _) => { newsTimer.Stop(); await LoadNewsAsync(); };
+        grid.SelectionChanged += (_, _) => { newsTimer.Stop(); newsTimer.Start(); };
         grid.CellDoubleClick += (_, e) => { if (e.RowIndex >= 0) OpenDetail(grid.Rows[e.RowIndex].Tag as StockMetrics); };
         grid.CellFormatting += GridCellFormatting;
         grid.KeyDown += (_, e) => { if (e.KeyCode == Keys.Enter && grid.CurrentRow != null) { OpenDetail(grid.CurrentRow.Tag as StockMetrics); e.Handled = true; } };
@@ -359,6 +368,87 @@ public class MainForm : Form
         f.Show(this);
     }
 
+    // ================= 個股新聞 =================
+
+    readonly System.Windows.Forms.Timer newsTimer = new() { Interval = 350 };
+    readonly Label lblNewsTitle = new() { Dock = DockStyle.Top, Height = 30, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(6, 0, 0, 0), Text = "個股新聞（點選左側股票）" };
+    readonly FlowLayoutPanel newsList = new() { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, BackColor = Color.White, Padding = new Padding(4) };
+    string? newsCode;
+    CancellationTokenSource? newsCts;
+    public int NewsCount { get; private set; }
+
+    Control BuildNewsPanel()
+    {
+        var box = new Panel { Dock = DockStyle.Fill, BorderStyle = BorderStyle.FixedSingle };
+        lblNewsTitle.Font = new Font(Font, FontStyle.Bold);
+        lblNewsTitle.BackColor = Color.FromArgb(235, 241, 250);
+        var btnRefresh = new Button { Text = "重新整理", Dock = DockStyle.Right, Width = 80, FlatStyle = FlatStyle.Flat };
+        btnRefresh.Click += async (_, _) => { newsCode = null; await LoadNewsAsync(force: true); };
+        lblNewsTitle.Controls.Add(btnRefresh);
+        newsList.Resize += (_, _) => { foreach (Control c in newsList.Controls) c.MaximumSize = new Size(Math.Max(150, newsList.ClientSize.Width - 28), 0); };
+        box.Controls.Add(newsList);
+        box.Controls.Add(lblNewsTitle);
+        return box;
+    }
+
+    async Task LoadNewsAsync(bool force = false)
+    {
+        var s = Selected();
+        if (s == null || (!force && s.Code == newsCode)) return;
+        newsCode = s.Code;
+        newsCts?.Cancel();
+        newsCts = new CancellationTokenSource();
+        var token = newsCts.Token;
+        lblNewsTitle.Text = $"{s.Code} {s.Name} 新聞　載入中…";
+        try
+        {
+            var items = await NewsService.GetAsync(s.Code, s.Name, token);
+            if (token.IsCancellationRequested) return;
+            ShowNews(s, items);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            if (token.IsCancellationRequested) return;
+            lblNewsTitle.Text = $"{s.Code} {s.Name} 新聞";
+            newsList.Controls.Clear();
+            newsList.Controls.Add(new Label { Text = "新聞載入失敗：" + ex.Message, AutoSize = true, ForeColor = Color.Firebrick });
+            NewsCount = 0;
+        }
+    }
+
+    void ShowNews(StockMetrics s, List<NewsItem> items)
+    {
+        lblNewsTitle.Text = $"{s.Code} {s.Name} 新聞（{items.Count} 則）";
+        newsList.SuspendLayout();
+        newsList.Controls.Clear();
+        int w = Math.Max(150, newsList.ClientSize.Width - 28);
+        if (items.Count == 0)
+            newsList.Controls.Add(new Label { Text = "查無相關新聞", AutoSize = true, ForeColor = Color.Gray });
+        foreach (var n in items)
+        {
+            var link = new LinkLabel
+            {
+                Text = n.Title, AutoSize = true, MaximumSize = new Size(w, 0), Margin = new Padding(2, 6, 2, 0),
+                LinkBehavior = LinkBehavior.HoverUnderline, LinkColor = Color.FromArgb(20, 70, 160), Cursor = Cursors.Hand,
+            };
+            link.LinkClicked += (_, _) =>
+            {
+                try { Process.Start(new ProcessStartInfo(n.Link) { UseShellExecute = true }); link.LinkVisited = true; } catch { }
+            };
+            var meta = new Label
+            {
+                Text = $"{n.Source}　{NewsService.Ago(n.Published)}", AutoSize = true, MaximumSize = new Size(w, 0),
+                ForeColor = Color.Gray, Font = new Font(Font.FontFamily, 8.5f), Margin = new Padding(2, 1, 2, 4),
+            };
+            newsList.Controls.Add(link);
+            newsList.Controls.Add(meta);
+        }
+        newsList.ResumeLayout();
+        newsList.AutoScrollPosition = new Point(0, 0);
+        NewsCount = items.Count;
+    }
+
     // ================= 資料 =================
 
     async Task UpdateDataAsync(int? monthsOverride = null, int? quartersOverride = null)
@@ -419,12 +509,16 @@ public class MainForm : Form
         epsByCode = d.EpsByCode();
         var mlist = d.AvailableMonths();
         var prevSel = cboMonth.SelectedItem as MonthItem;
+        // 預設選「資料齊全」的最新月份（月初只有少數公司公布的月份不當預設）
+        var counts = mlist.ToDictionary(k => k, k => d.Revenues.Count(r => r.Key == k));
+        int maxCount = counts.Count == 0 ? 0 : counts.Values.Max();
         loadingUi = true;
         cboMonth.BeginUpdate();
         cboMonth.Items.Clear();
-        foreach (var k in mlist) cboMonth.Items.Add(new MonthItem(k));
+        foreach (var k in mlist) cboMonth.Items.Add(new MonthItem(k, counts[k] < maxCount * 0.8 ? counts[k] : 0));
         cboMonth.EndUpdate();
-        int sel = prevSel == null ? 0 : Math.Max(0, mlist.IndexOf(prevSel.Key));
+        int defaultIdx = Math.Max(0, mlist.FindIndex(k => counts[k] >= maxCount * 0.8));
+        int sel = prevSel == null || !userPickedMonth ? defaultIdx : Math.Max(0, mlist.IndexOf(prevSel.Key));
         if (cboMonth.Items.Count > 0) cboMonth.SelectedIndex = sel;
         loadingUi = false;
         RecomputeMetrics();
@@ -446,7 +540,11 @@ public class MainForm : Form
         await UpdateDataAsync();
     }
 
-    record MonthItem(int Key) { public override string ToString() => $"{Key / 100}/{Key % 100:00}"; }
+    record MonthItem(int Key, int PartialCount = 0)
+    {
+        public override string ToString() => $"{Key / 100}/{Key % 100:00}" + (PartialCount > 0 ? $"（僅 {PartialCount} 家）" : "");
+    }
+    bool userPickedMonth;
 
     void RecomputeMetrics()
     {
@@ -675,6 +773,31 @@ public class MainForm : Form
             crit.WatchlistOnly = true; LoadCriteriaToUi(); ApplyFilter();
             Check(grid.Rows.Count == 1, "只看自選股");
             watch.Remove(first.Code); crit.WatchlistOnly = false; LoadCriteriaToUi(); ApplyFilter();
+
+            // 點選個股 → 右側新聞
+            crit = new ScreenCriteria { UseYoY = false, UseStreak = false, CodeOrNameKeyword = "2330" };
+            LoadCriteriaToUi(); ApplyFilter();
+            grid.CurrentCell = grid.Rows[0].Cells[1];
+            for (int i = 0; i < 60 && NewsCount == 0; i++) { await Task.Delay(500); Application.DoEvents(); }
+            Check(NewsCount >= 5 && lblNewsTitle.Text.Contains("2330"), $"點選個股顯示新聞（{NewsCount} 則）");
+            Check(WindowState == FormWindowState.Maximized, "啟動時最大化");
+            Shot(this, "04_main_news");
+            crit = new ScreenCriteria { UseYoY = false, UseStreak = false }; LoadCriteriaToUi(); ApplyFilter();
+
+            // 預設月份不選資料不齊的月份
+            var full = data!.AvailableMonths().First(k => data.Revenues.Count(r => r.Key == k) > 1500);
+            Check(((MonthItem)cboMonth.SelectedItem!).Key == full || userPickedMonth, $"預設月份為資料齊全的最新月份（{full}）");
+
+            // 股本變動股票的還原 EPS 圖
+            var w = allMetrics.FirstOrDefault(m => m.Code == "6669");
+            if (w != null)
+            {
+                var dw = new DetailForm(w, false);
+                dw.Show(this); Application.DoEvents(); await Task.Delay(300);
+                Shot(dw, "05_detail_6669");
+                Check(dw.RestatedChart, "6669 明細 EPS 圖依最新股數還原");
+                dw.Close();
+            }
 
             // 明細視窗
             var tsmc = allMetrics.FirstOrDefault(m => m.Code == "2330") ?? allMetrics.First();

@@ -200,6 +200,7 @@ public static class Screener
 
             // 股本變動：本季隱含股數 vs 去年同季
             var shNow = Shares(last / 4, last % 4 + 1);
+            m.LatestShares = shNow;
             var shLy = Shares(last / 4 - 1, last % 4 + 1);
             if (shNow != null && shLy != null) m.ShareChange = Math.Round((shNow.Value / shLy.Value - 1) * 100, 1);
         }
