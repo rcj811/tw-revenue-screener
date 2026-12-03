@@ -7,19 +7,27 @@ jobs:
   probe:
     runs-on: ubuntu-latest
     steps:
-      - name: headers
+      - name: dividends
         run: |
           set +e +o pipefail
-          for t in sii otc; do
-            curl -sL -m 120 -A "Mozilla/5.0" -d "encodeURIComponent=1&step=1&firstin=1&off=1&isQuery=Y&TYPEK=$t&year=115&season=03" https://mopsov.twse.com.tw/mops/web/ajax_t163sb04 -o b.html
-            echo "== $t"; python3 - <<'PY'
+          UA="Mozilla/5.0"
+          echo "===== finmind dividend"
+          curl -sL -m 60 "https://api.finmindtrade.com/api/v4/data?dataset=TaiwanStockDividend&data_id=2330&start_date=2019-01-01" | head -c 1500; echo
+          echo "===== mops t05st09_2"
+          curl -sL -m 90 -A "$UA" -d "encodeURIComponent=1&step=1&firstin=1&off=1&queryName=co_id&inpuType=co_id&TYPEK=all&isnew=false&co_id=2330&date1=108&date2=115&qryType=1" https://mopsov.twse.com.tw/mops/web/ajax_t05st09_2 -o d.html
+          python3 -c "
           import re
-          h=open('b.html',encoding='utf-8',errors='ignore').read()
-          for t in h.split('<table')[1:]:
-              ths=[re.sub('<[^>]+>','',x).strip() for x in re.findall(r'<th[^>]*>(.*?)</th>',t,re.S)]
-              if ths: print(len(ths), ' | '.join(ths))
-          m=re.search(r"<td[^>]*>\s*6669\s*</td>(.*?)</tr>",h,re.S)
-          if m: print('6669:', [re.sub('<[^>]+>','',x).strip() for x in re.findall(r'<td[^>]*>(.*?)</td>',m.group(1),re.S)])
-          PY
-          done
+          h=open('d.html',encoding='utf-8',errors='ignore').read()
+          print(len(h))
+          rows=re.findall(r'<tr[^>]*>(.*?)</tr>',h,re.S)
+          for r in rows[:14]:
+            c=[re.sub(r'<[^>]+>','',x).strip() for x in re.findall(r'<t[hd][^>]*>(.*?)</t[hd]>',r,re.S)]
+            print(len(c),' | '.join(c)[:400])
+          "
+          echo "===== mops t05st09_new"
+          curl -sL -m 90 -A "$UA" -d "encodeURIComponent=1&step=1&firstin=1&off=1&keyword4=&code1=&TYPEK2=&checkbtn=&queryName=co_id&inpuType=co_id&TYPEK=all&isnew=false&co_id=2330&year=113" https://mopsov.twse.com.tw/mops/web/ajax_t05st09_new | head -c 800; echo
+          echo "===== twse openapi t187ap45_L"
+          curl -sL -m 60 https://openapi.twse.com.tw/v1/opendata/t187ap45_L | head -c 900; echo
+          echo "===== twse TWT49U"
+          curl -sL -m 60 "https://www.twse.com.tw/rwd/zh/exRight/TWT49U?startDate=20250101&endDate=20251231&response=json" | head -c 900; echo
           exit 0
