@@ -31,9 +31,9 @@ public class DataService
             AutomaticDecompression = DecompressionMethods.All,
             MaxConnectionsPerServer = 2,
             PooledConnectionLifetime = TimeSpan.FromMinutes(2),
-            ConnectTimeout = TimeSpan.FromSeconds(20),
+            ConnectTimeout = TimeSpan.FromSeconds(30),
         };
-        var c = new HttpClient(h) { Timeout = TimeSpan.FromSeconds(90) };
+        var c = new HttpClient(h) { Timeout = System.Threading.Timeout.InfiniteTimeSpan }; // 逾時改由每個請求自行控制
         c.DefaultRequestHeaders.UserAgent.ParseAdd(UA);
         return c;
     }
@@ -267,7 +267,7 @@ public class DataService
 
     /// <summary>下載（或從快取讀取）指定月數的營收與 EPS</summary>
     public async Task<LoadedData> LoadAllAsync(int months, int epsQuarters, bool forceRefresh, bool withPrice,
-        IProgress<ProgressInfo>? progress, CancellationToken ct)
+        IProgress<ProgressInfo>? progress, CancellationToken ct, Action<LoadedData>? onRevenueReady = null)
     {
         var data = new LoadedData();
         var latest = await FindLatestRevenueMonthAsync(ct);
@@ -303,6 +303,15 @@ public class DataService
             finally { sem.Release(); }
         }).ToList();
         await Task.WhenAll(tasks);
+
+        // 營收已就緒：先用營收 + 本機已有的 EPS/股價讓畫面可以開始篩選
+        if (onRevenueReady != null)
+        {
+            var interim = new LoadedData { LatestRevenueMonth = data.LatestRevenueMonth, Prices = ReadCachedPrices() };
+            foreach (var l in revByMonth.Values) interim.Revenues.AddRange(l);
+            interim.Eps.AddRange(ReadCachedEps(quarters));
+            onRevenueReady(interim);
+        }
 
         var epsByQ = new Dictionary<(int, int), List<QuarterEps>>();
         var failedQ = new List<(int Y, int Q)>();
@@ -345,6 +354,39 @@ public class DataService
         return data;
     }
 
+    // ---------------- 只讀本機快取（不連網）----------------
+
+    List<QuarterEps> ReadCachedEps(IEnumerable<(int Y, int Q)> quarters)
+    {
+        var list = new List<QuarterEps>();
+        foreach (var (y, q) in quarters)
+        {
+            var f = EpsFile(y, q);
+            if (File.Exists(f)) list.AddRange(Load<List<QuarterEps>>(f) ?? new());
+        }
+        return list;
+    }
+
+    Dictionary<string, PriceInfo> ReadCachedPrices()
+    {
+        var f = Path.Combine(CacheDir, "price_latest.json");
+        return File.Exists(f) ? Load<Dictionary<string, PriceInfo>>(f) ?? new() : new();
+    }
+
+    /// <summary>開啟程式時先讀本機快取立即顯示（不連網）；沒有快取回傳 null</summary>
+    public LoadedData? LoadCachedOnly(int months, int epsQuarters)
+    {
+        var keys = Directory.GetFiles(CacheDir, "rev_*.json")
+            .Select(f => Path.GetFileNameWithoutExtension(f).Substring(4))
+            .Where(k => k.Length == 6 && int.TryParse(k, out _)).Select(int.Parse)
+            .OrderByDescending(k => k).Take(months).ToList();
+        if (keys.Count == 0) return null;
+        var data = new LoadedData { LatestRevenueMonth = keys[0], Prices = ReadCachedPrices() };
+        foreach (var k in keys) data.Revenues.AddRange(Load<List<MonthlyRevenue>>(RevFile(k / 100, k % 100)) ?? new());
+        data.Eps.AddRange(ReadCachedEps(CandidateQuarters(Math.Max(epsQuarters, 9) + 2)));
+        return data;
+    }
+
     // ---------------- 工具 ----------------
 
     const string UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
@@ -363,14 +405,18 @@ public class DataService
     async Task<string?> GetStringAsync(string url, string? postForm, CancellationToken ct, Encoding? forceEnc = null)
     {
         var host = new Uri(url).Host;
+        // 公開資訊觀測站產生 EPS 彙總表（POST）很慢，常超過 1 分鐘，給較長的逾時
+        var timeout = postForm != null ? TimeSpan.FromSeconds(200) : TimeSpan.FromSeconds(90);
         for (int attempt = 0; attempt < 4; attempt++)
         {
+            using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            reqCts.CancelAfter(timeout);
             try
             {
                 byte[] bytes; string? charset; int status;
                 if (UsingFallbackTls(host))
                 {
-                    var r = await BcHttps.SendAsync(url, postForm, UA, TimeSpan.FromSeconds(90), ct);
+                    var r = await BcHttps.SendAsync(url, postForm, UA, timeout, reqCts.Token);
                     status = r.Status; bytes = r.Body;
                     r.Headers.TryGetValue("Content-Type", out var ctype);
                     charset = ctype != null && ctype.Contains("charset=", StringComparison.OrdinalIgnoreCase) ? ctype[(ctype.IndexOf("charset=", StringComparison.OrdinalIgnoreCase) + 8)..] : null;
@@ -380,9 +426,9 @@ public class DataService
                     using var req = new HttpRequestMessage(postForm == null ? HttpMethod.Get : HttpMethod.Post, url);
                     if (postForm != null)
                         req.Content = new StringContent(postForm, Encoding.ASCII, "application/x-www-form-urlencoded");
-                    using var resp = await Http.SendAsync(req, ct);
+                    using var resp = await Http.SendAsync(req, reqCts.Token);
                     status = (int)resp.StatusCode;
-                    bytes = await resp.Content.ReadAsByteArrayAsync(ct);
+                    bytes = await resp.Content.ReadAsByteArrayAsync(reqCts.Token);
                     charset = resp.Content.Headers.ContentType?.CharSet;
                 }
                 if (status == 404) return null;
@@ -393,6 +439,7 @@ public class DataService
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
+                if (ex is OperationCanceledException) ex = new TimeoutException($"超過 {timeout.TotalSeconds:0} 秒沒有回應");
                 if (!UsingFallbackTls(host) && IsTlsFailure(ex))
                 {
                     lock (BcHosts) BcHosts.Add(host);

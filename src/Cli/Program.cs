@@ -188,7 +188,14 @@ if (!offlineOnly)
         Check(data.Prices.Values.Count(p => p.PE != null) > 1000, "本益比筆數", $"{data.Prices.Values.Count(p => p.PE != null)}");
 
         sw.Restart();
-        var data2 = await ds.LoadAllAsync(26, 9, false, true, null, ct);
+        LoadedData? interim = null;
+        var data2 = await ds.LoadAllAsync(26, 9, false, true, null, ct, d => interim = d);
+        Check(interim != null && interim.Revenues.Count == data.Revenues.Count && interim.Eps.Count > 15000, "營收完成時先提供可篩選資料（含已快取 EPS）",
+            $"營收 {interim?.Revenues.Count} 筆、EPS {interim?.Eps.Count} 筆");
+        var cachedOnly = ds.LoadCachedOnly(26, 9);
+        Check(cachedOnly != null && cachedOnly.AvailableMonths().Count == 26 && cachedOnly.Eps.Count == data.Eps.Count && cachedOnly.Prices.Count > 1500,
+            "開啟時只讀本機快取", $"{cachedOnly?.AvailableMonths().Count} 個月、EPS {cachedOnly?.Eps.Count} 筆");
+        Check(new DataService(Path.Combine(Path.GetTempPath(), "tw_empty_" + Guid.NewGuid().ToString("N"))).LoadCachedOnly(26, 9) == null, "沒有快取時回傳空");
         Check(sw.Elapsed.TotalSeconds < 30 && data2.Revenues.Count == data.Revenues.Count, "第二次從快取讀取", $"{sw.Elapsed.TotalSeconds:0.0} 秒");
 
         Console.WriteLine("\n== 3. 真實資料篩選 ==");

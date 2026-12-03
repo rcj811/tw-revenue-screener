@@ -67,7 +67,7 @@ public class MainForm : Form
         StartPosition = FormStartPosition.CenterScreen;
         BuildUi();
         LoadCriteriaToUi();
-        Shown += async (_, _) => { if (smoke) await RunSmokeTest(); else await UpdateDataAsync(); };
+        Shown += async (_, _) => { if (smoke) await RunSmokeTest(); else await StartupAsync(); };
         FormClosing += (_, _) => { cts?.Cancel(); SaveSettings(); };
     }
 
@@ -119,7 +119,7 @@ public class MainForm : Form
         chkDesc.Checked = settings.SortDescending;
 
         btnUpdate.Click += async (_, _) => await UpdateDataAsync();
-        cboMonth.SelectedIndexChanged += (_, _) => RecomputeMetrics();
+        cboMonth.SelectedIndexChanged += (_, _) => { if (!loadingUi) RecomputeMetrics(); };
         btnApplyPreset.Click += (_, _) => ApplyPreset();
         cboPreset.SelectionChangeCommitted += (_, _) => ApplyPreset();
         btnSavePreset.Click += (_, _) => SavePreset();
@@ -365,21 +365,19 @@ public class MainForm : Form
                 progress.Value = Math.Min(p.Done, progress.Maximum);
                 SetStatus($"下載中 {p.Done}/{p.Total}：{p.Message}");
             });
-            data = await Task.Run(() => ds.LoadAllAsync(months, quarters, chkForce.Checked, chkPrice.Checked, prog, cts.Token));
+            bool force = chkForce.Checked, price = chkPrice.Checked;
+            var token = cts.Token;
+            Action<LoadedData> onRev = interim => BeginInvoke(new Action(() =>
+            {
+                SetData(interim);
+                Log("營收已下載完成，可以先開始篩選；EPS 仍在下載中，完成後會自動補上");
+            }));
+            var result = await Task.Run(() => ds.LoadAllAsync(months, quarters, force, price, prog, token, onRev));
             chkForce.Checked = false;
-            foreach (var w in data.Warnings) Log("⚠ " + w);
-            revByCode = data.RevenueByCode();
-            epsByCode = data.EpsByCode();
-            var mlist = data.AvailableMonths();
-            var prevSel = cboMonth.SelectedItem as MonthItem;
-            cboMonth.BeginUpdate();
-            cboMonth.Items.Clear();
-            foreach (var k in mlist) cboMonth.Items.Add(new MonthItem(k));
-            cboMonth.EndUpdate();
-            int sel = prevSel == null ? 0 : Math.Max(0, mlist.IndexOf(prevSel.Key));
-            if (cboMonth.Items.Count > 0) { if (cboMonth.SelectedIndex == sel) RecomputeMetrics(); else cboMonth.SelectedIndex = sel; }
-            Log($"完成：{data.Revenues.Count:N0} 筆營收、{data.Eps.Count:N0} 筆 EPS、{data.Prices.Count:N0} 檔股價，耗時 {sw.Elapsed.TotalSeconds:0} 秒。資料存放：{ds.CacheDir}");
-            SetStatus($"資料更新完成。最新營收月份 {data.LatestRevenueMonth / 100}/{data.LatestRevenueMonth % 100:00}");
+            foreach (var w in result.Warnings) Log("⚠ " + w);
+            SetData(result);
+            Log($"完成：{result.Revenues.Count:N0} 筆營收、{result.Eps.Count:N0} 筆 EPS、{result.Prices.Count:N0} 檔股價，耗時 {sw.Elapsed.TotalSeconds:0} 秒。資料存放：{ds.CacheDir}");
+            SetStatus($"資料更新完成。最新營收月份 {result.LatestRevenueMonth / 100}/{result.LatestRevenueMonth % 100:00}");
         }
         catch (OperationCanceledException) { SetStatus("已停止下載"); Log("使用者停止下載"); }
         catch (Exception ex)
@@ -395,6 +393,41 @@ public class MainForm : Form
             btnUpdate.Text = "更新資料";
             progress.Visible = false;
         }
+    }
+
+    /// <summary>套用一份資料到畫面（保留目前選的月份）</summary>
+    void SetData(LoadedData d)
+    {
+        data = d;
+        revByCode = d.RevenueByCode();
+        epsByCode = d.EpsByCode();
+        var mlist = d.AvailableMonths();
+        var prevSel = cboMonth.SelectedItem as MonthItem;
+        loadingUi = true;
+        cboMonth.BeginUpdate();
+        cboMonth.Items.Clear();
+        foreach (var k in mlist) cboMonth.Items.Add(new MonthItem(k));
+        cboMonth.EndUpdate();
+        int sel = prevSel == null ? 0 : Math.Max(0, mlist.IndexOf(prevSel.Key));
+        if (cboMonth.Items.Count > 0) cboMonth.SelectedIndex = sel;
+        loadingUi = false;
+        RecomputeMetrics();
+    }
+
+    /// <summary>開啟時先顯示本機快取，再到網路更新</summary>
+    async Task StartupAsync()
+    {
+        try
+        {
+            var cached = await Task.Run(() => ds.LoadCachedOnly((int)numHistory.Value, Math.Max(9, ((int)numHistory.Value + 2) / 3)));
+            if (cached != null)
+            {
+                SetData(cached);
+                Log($"已載入本機資料（{cached.AvailableMonths().Count} 個月營收），背景檢查是否有新資料…");
+            }
+        }
+        catch (Exception ex) { Log("讀取本機資料失敗：" + ex.Message); }
+        await UpdateDataAsync();
     }
 
     record MonthItem(int Key) { public override string ToString() => $"{Key / 100}/{Key % 100:00}"; }
@@ -577,6 +610,10 @@ public class MainForm : Form
         }
         try
         {
+            // 先模擬開啟時讀本機快取
+            var cachedData = ds.LoadCachedOnly(26, 9);
+            Check(cachedData != null, "開啟時讀取本機快取");
+            if (cachedData != null) { SetData(cachedData); Check(grid.Rows.Count > 0 && cboMonth.Items.Count >= 25, $"快取資料立即顯示（{grid.Rows.Count} 檔）"); }
             await UpdateDataAsync(26, 9);
             Check(data != null && cboMonth.Items.Count >= 13, $"下載資料並列出月份（{cboMonth.Items.Count} 個月）");
             Check(allMetrics.Count > 1600, $"計算指標 {allMetrics.Count} 檔");
