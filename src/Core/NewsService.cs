@@ -46,6 +46,14 @@ public static class NewsService
         return items;
     }
 
+    /// <summary>不顯示的新聞來源</summary>
+    public static readonly string[] ExcludedSources = { "cmoney", "股市爆料同學會" };
+
+    static bool IsExcluded(string source, string url, string title) =>
+        ExcludedSources.Any(x => source.Contains(x, StringComparison.OrdinalIgnoreCase)
+                              || url.Contains(x, StringComparison.OrdinalIgnoreCase)
+                              || title.EndsWith(x, StringComparison.OrdinalIgnoreCase));
+
     public static void Invalidate(string code) { lock (Cache) Cache.Remove(code); }
 
     static async Task<List<NewsItem>> FetchAsync(string query, CancellationToken ct)
@@ -63,6 +71,8 @@ public static class NewsService
             var title = (string?)it.Element("title") ?? "";
             var link = (string?)it.Element("link") ?? "";
             var source = (string?)it.Element("source") ?? "";
+            var srcUrl = (string?)it.Element("source")?.Attribute("url") ?? "";
+            if (IsExcluded(source, srcUrl, title)) continue;
             DateTime? pub = ParseDate((string?)it.Element("pubDate"));
             // Google 標題格式「標題 - 來源」，去掉重複的來源
             if (source.Length > 0 && title.EndsWith(" - " + source)) title = title[..^(source.Length + 3)];

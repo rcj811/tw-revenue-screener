@@ -705,6 +705,11 @@ public class MainForm : Form
                 Shot(dw, "05_detail_6669");
                 Check(dw.RestatedChart, "6669 明細 EPS 圖依最新股數還原");
                 Check(dw.News.NewsCount >= 5 && dw.News.TitleText.Contains("6669"), $"明細視窗右側顯示個股新聞（{dw.News.NewsCount} 則）");
+                for (int i = 0; i < 60 && !dw.DividendsLoaded; i++) { await Task.Delay(500); Application.DoEvents(); }
+                Check(dw.WindowState == FormWindowState.Maximized, "明細視窗最大化");
+                Check(dw.DividendsLoaded && dw.DividendYears >= 3 && w.AnnualEps.Count >= 5, $"明細視窗年度 EPS（{w.AnnualEps.Count} 年）與股利（{dw.DividendYears} 年）");
+                await Task.Delay(300);
+                Shot(dw, "05_detail_6669");
                 dw.Close();
             }
 

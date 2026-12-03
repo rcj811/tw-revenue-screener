@@ -40,9 +40,11 @@ public class DataService
 
     public DataService(string? cacheDir = null)
     {
-        CacheDir = cacheDir ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TwRevenueScreener", "cache");
+        CacheDir = cacheDir ?? DefaultCacheDir;
         Directory.CreateDirectory(CacheDir);
     }
+
+    public static string DefaultCacheDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TwRevenueScreener", "cache");
 
     static readonly (string Folder, string Market)[] Markets = { ("sii", "上市"), ("otc", "上櫃") };
 
@@ -227,6 +229,17 @@ public class DataService
         return DateTime.Now - File.GetLastWriteTime(file) > TimeSpan.FromHours(12);
     }
 
+    /// <summary>要下載的 EPS 期別：最近各季（至少 11 季）＋再往前幾年的第 4 季（年度 EPS 用，共約 7 個年度）</summary>
+    public static List<(int Y, int Q)> EpsPeriods(int epsQuarters)
+    {
+        var list = CandidateQuarters(Math.Max(epsQuarters, 9) + 2);
+        int oldest = list.Min(p => p.Y);
+        int thisYear = DateTime.Today.Year;
+        for (int y = oldest; y >= thisYear - 7; y--)
+            if (!list.Contains((y, 4))) list.Add((y, 4));
+        return list;
+    }
+
     /// <summary>可能已公布的季別（由新到舊）</summary>
     public static List<(int Y, int Q)> CandidateQuarters(int count)
     {
@@ -279,7 +292,7 @@ public class DataService
         var d = new DateTime(ly, lm, 1);
         for (int i = 0; i < months; i++, d = d.AddMonths(-1)) monthsList.Add((d.Year, d.Month));
         // 計算「近四季 EPS 年增」需 8 個單季，單季需前一季累計值，故至少往回抓 11 季
-        var quarters = CandidateQuarters(Math.Max(epsQuarters, 9) + 2);
+        var quarters = EpsPeriods(epsQuarters);
         int total = monthsList.Count + quarters.Count + (withPrice ? 1 : 0), done = 0;
 
         // 營收：同時 2 個連線；下載不完整的月份最後再重試一次
@@ -383,7 +396,7 @@ public class DataService
         if (keys.Count == 0) return null;
         var data = new LoadedData { LatestRevenueMonth = keys[0], Prices = ReadCachedPrices() };
         foreach (var k in keys) data.Revenues.AddRange(Load<List<MonthlyRevenue>>(RevFile(k / 100, k % 100)) ?? new());
-        data.Eps.AddRange(ReadCachedEps(CandidateQuarters(Math.Max(epsQuarters, 9) + 2)));
+        data.Eps.AddRange(ReadCachedEps(EpsPeriods(epsQuarters)));
         return data;
     }
 

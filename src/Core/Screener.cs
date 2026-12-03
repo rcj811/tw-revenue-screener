@@ -206,6 +206,7 @@ public static class Screener
         }
 
         var fullYears = cum.Keys.Where(k => k.Q == 4).Select(k => k.Y).OrderByDescending(y => y).ToList();
+        m.AnnualEps = fullYears.OrderBy(y => y).Select(y => new YearValue(y, cum[(y, 4)].Eps)).ToList();
         if (fullYears.Count > 0)
         {
             int fy = fullYears[0];

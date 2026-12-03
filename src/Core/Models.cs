@@ -44,6 +44,14 @@ public readonly record struct EpsPoint(decimal Eps, decimal? NI)
     public static implicit operator EpsPoint(decimal eps) => new(eps, null);
 }
 
+public record YearValue(int Year, decimal Value);
+
+/// <summary>某個盈餘所屬年度的股利（元/股）</summary>
+public record DividendYear(int Year, decimal Cash, decimal Stock)
+{
+    public decimal Total => Cash + Stock;
+}
+
 /// <summary>明細用：單季 EPS 與單季淨利</summary>
 public record QuarterPoint(int Year, int Quarter, decimal Eps, decimal? NetIncome);
 
@@ -95,6 +103,7 @@ public class StockMetrics
     public decimal? ShareChange { get; set; }         // 股本變動%（以淨利/EPS 推算的股數，與去年同季比）
     public bool GrowthByNetIncome { get; set; }       // 成長率是否以淨利計算
     public decimal? LatestShares { get; set; }        // 最新季別隱含股數（千股）
+    public List<YearValue> AnnualEps { get; set; } = new(); // 各年度 EPS（財報第 4 季累計）
 
     /// <summary>依最新股數還原的單季 EPS（單季淨利 ÷ 最新股數），股本變動前後可直接比較</summary>
     public decimal? RestatedEps(QuarterPoint q) =>

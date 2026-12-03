@@ -143,6 +143,21 @@ Console.WriteLine("== 1. 計算邏輯（假資料）==");
     Check(NewsService.ParseDate("Wed, 03 Dec 2026 01:30:00 GMT")?.ToUniversalTime() == new DateTime(2026, 12, 3, 1, 30, 0, DateTimeKind.Utc)
           && NewsService.ParseDate("Tue, 2 Dec 2026 23:05:00 +0800")?.ToUniversalTime() == new DateTime(2026, 12, 2, 15, 5, 0, DateTimeKind.Utc), "新聞時間格式容錯");
 
+    var rss2 = "<rss><channel><item><title>A - CMoney</title><link>https://n/1</link><source url=\"https://www.cmoney.tw\">CMoney</source></item>" +
+               "<item><title>B - 股市爆料同學會</title><link>https://n/2</link><source url=\"https://www.cmoney.tw/forum\">股市爆料同學會</source></item>" +
+               "<item><title>C - 經濟日報</title><link>https://n/3</link><source url=\"https://money.udn.com\">經濟日報</source></item></channel></rss>";
+    var n2 = NewsService.Parse(rss2);
+    Check(n2.Count == 1 && n2[0].Source == "經濟日報", "新聞排除 CMoney 來源", string.Join(",", n2.Select(x => x.Source)));
+
+    var divJson = "{\"msg\":\"success\",\"status\":200,\"data\":[" +
+        "{\"year\":\"112年\",\"CashEarningsDistribution\":3.0,\"CashStatutorySurplus\":0.5,\"StockEarningsDistribution\":1.0,\"StockStatutorySurplus\":0.0}," +
+        "{\"year\":\"113年第1季\",\"CashEarningsDistribution\":4.5,\"CashStatutorySurplus\":0.0,\"StockEarningsDistribution\":0.0,\"StockStatutorySurplus\":0.0}," +
+        "{\"year\":\"113年第2季\",\"CashEarningsDistribution\":5.0,\"CashStatutorySurplus\":0.0,\"StockEarningsDistribution\":0.0,\"StockStatutorySurplus\":0.0}]}";
+    var dv = DividendService.Parse(divJson);
+    Check(dv.Count == 2 && dv[0] == new DividendYear(2023, 3.5m, 1.0m) && dv[1] == new DividendYear(2024, 9.5m, 0m), "股利依盈餘年度加總（季配息合併）",
+        string.Join(" ", dv.Select(d => $"{d.Year}:{d.Cash}/{d.Stock}")));
+    Check(A.AnnualEps.Count == 2 && A.AnnualEps[0] == new YearValue(2024, 4) && A.AnnualEps[1] == new YearValue(2025, 6), "年度 EPS 序列", string.Join(",", A.AnnualEps));
+
     var sorted = Sorter.Sort(ms, "QEps", true);
     Check(sorted[0].Code == "1111" && sorted[^1].Code == "2222", "排序（空值排最後）", string.Join(",", sorted.Select(s => s.Code)));
     var sortedAsc = Sorter.Sort(ms, "YoY", false);
@@ -196,7 +211,14 @@ if (!offlineOnly)
         var n2330 = await NewsService.GetAsync("2330", "台積電", ct);
         Check(n2330.Count >= 5 && n2330.All(n => n.Link.StartsWith("http")) && n2330.Any(n => n.Title.Contains("台積")), "抓取個股新聞（台積電）", $"{n2330.Count} 則，最新：{n2330.FirstOrDefault()?.Title}（{n2330.FirstOrDefault()?.Source} {NewsService.Ago(n2330.FirstOrDefault()?.Published)}）");
         var nKy = await NewsService.GetAsync("6669", "緯穎", ct);
-        Check(nKy.Count >= 5, "抓取個股新聞（緯穎）", $"{nKy.Count} 則");
+        Check(nKy.Count >= 5 && !nKy.Any(x => x.Source.Contains("CMoney", StringComparison.OrdinalIgnoreCase)), "抓取個股新聞（緯穎，已排除 CMoney）", $"{nKy.Count} 則");
+        var dsv = new DividendService(Path.Combine(Path.GetTempPath(), "tw_div_test"));
+        var d2330 = await dsv.GetAsync("2330", ct);
+        Console.WriteLine("    2330 股利：" + string.Join("  ", d2330.Select(d => $"{d.Year}:現金{d.Cash}/股票{d.Stock}")));
+        Check(d2330.Count >= 5 && d2330.Any(d => d.Year == 2024 && d.Cash > 10), "抓取台積電歷年股利（2024 年度季配息加總）");
+        var d6669 = await dsv.GetAsync("6669", ct);
+        Console.WriteLine("    6669 股利：" + string.Join("  ", d6669.Select(d => $"{d.Year}:現金{d.Cash}/股票{d.Stock}")));
+        Check(d6669.Count >= 3, "抓取緯穎歷年股利");
     }
     catch (Exception ex) { Check(false, "抓取個股新聞", ex.Message); }
 
@@ -258,6 +280,9 @@ if (!offlineOnly)
         int bigNeg = all.Count(x => x.QEps < 0 && x.QNetIncome > 0);
         Check(bigNeg < 5, "單季 EPS 與單季淨利正負一致", $"不一致 {bigNeg} 家");
         Console.WriteLine($"    股本變動 ≥ 10% 的公司：{all.Count(x => x.ShareChange >= 10)} 家，例：{string.Join("、", all.Where(x => x.ShareChange >= 10).OrderByDescending(x => x.ShareChange).Take(5).Select(x => $"{x.Code}{x.Name}({x.ShareChange}%)"))}");
+        var ae = all.FirstOrDefault(x => x.Code == "2330")?.AnnualEps ?? new();
+        Console.WriteLine("    2330 年度EPS：" + string.Join("  ", ae.Select(a => $"{a.Year}:{a.Value}")));
+        Check(ae.Count >= 6, "年度 EPS 至少 6 年", $"{ae.Count} 年");
         Check(all.Count(x => x.Eps4Q != null) > 1200, "近四季 EPS 可計算的家數", $"{all.Count(x => x.Eps4Q != null)}");
         Check(all.Count(x => x.Eps4QYoY != null || x.Eps4QYoYTurn) > 1200, "近四季 EPS 年增可計算的家數", $"{all.Count(x => x.Eps4QYoY != null || x.Eps4QYoYTurn)}");
         Check(all.Count(x => x.PEG != null) > 300, "PEG 可計算的家數", $"{all.Count(x => x.PEG != null)}");
