@@ -5,29 +5,18 @@ on:
     paths: ['.github/workflows/probe.yml']
 jobs:
   probe:
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
     steps:
-      - name: dividends
+      - name: probe
         run: |
           set +e +o pipefail
-          UA="Mozilla/5.0"
-          echo "===== finmind dividend"
-          curl -sL -m 60 "https://api.finmindtrade.com/api/v4/data?dataset=TaiwanStockDividend&data_id=2330&start_date=2019-01-01" | head -c 1500; echo
-          echo "===== mops t05st09_2"
-          curl -sL -m 90 -A "$UA" -d "encodeURIComponent=1&step=1&firstin=1&off=1&queryName=co_id&inpuType=co_id&TYPEK=all&isnew=false&co_id=2330&date1=108&date2=115&qryType=1" https://mopsov.twse.com.tw/mops/web/ajax_t05st09_2 -o d.html
-          python3 -c "
-          import re
-          h=open('d.html',encoding='utf-8',errors='ignore').read()
-          print(len(h))
-          rows=re.findall(r'<tr[^>]*>(.*?)</tr>',h,re.S)
-          for r in rows[:14]:
-            c=[re.sub(r'<[^>]+>','',x).strip() for x in re.findall(r'<t[hd][^>]*>(.*?)</t[hd]>',r,re.S)]
-            print(len(c),' | '.join(c)[:400])
-          "
-          echo "===== mops t05st09_new"
-          curl -sL -m 90 -A "$UA" -d "encodeURIComponent=1&step=1&firstin=1&off=1&keyword4=&code1=&TYPEK2=&checkbtn=&queryName=co_id&inpuType=co_id&TYPEK=all&isnew=false&co_id=2330&year=113" https://mopsov.twse.com.tw/mops/web/ajax_t05st09_new | head -c 800; echo
-          echo "===== twse openapi t187ap45_L"
-          curl -sL -m 60 https://openapi.twse.com.tw/v1/opendata/t187ap45_L | head -c 900; echo
-          echo "===== twse TWT49U"
-          curl -sL -m 60 "https://www.twse.com.tw/rwd/zh/exRight/TWT49U?startDate=20250101&endDate=20251231&response=json" | head -c 900; echo
+          UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36"
+          echo "===== finmind price"; curl -sL -m 60 "https://api.finmindtrade.com/api/v4/data?dataset=TaiwanStockPrice&data_id=6669&start_date=2026-10-20" | head -c 700; echo
+          echo "===== bing rss"; curl -sL -m 30 -A "$UA" "https://www.bing.com/news/search?q=%E7%B7%AF%E7%A9%8E+6669&format=rss&setlang=zh-TW&cc=TW" | head -c 1500; echo
+          echo "===== yahoo rss"; curl -sL -m 30 -A "$UA" "https://tw.stock.yahoo.com/rss?s=6669.TW" | head -c 1200; echo
+          echo "===== yahoo rss2"; curl -sL -m 30 -A "$UA" "https://tw.stock.yahoo.com/rss?s=6669" | head -c 600; echo
+          echo "===== cnyes"; curl -sL -m 30 -A "$UA" "https://ess.api.cnyes.com/ess/api/v1/news/keyword?q=%E7%B7%AF%E7%A9%8E&limit=5&page=1" | head -c 1200; echo
           exit 0
