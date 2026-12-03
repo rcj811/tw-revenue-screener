@@ -98,12 +98,7 @@ public class MainForm : Form
 
         var rightSplit = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Horizontal };
         SetupGrid();
-        // 結果表格右側：個股新聞
-        var newsSplit = new SplitContainer { Dock = DockStyle.Fill, FixedPanel = FixedPanel.Panel2 };
-        newsSplit.Panel1.Controls.Add(grid);
-        newsSplit.Panel2.Controls.Add(BuildNewsPanel());
-        rightSplit.Panel1.Controls.Add(newsSplit);
-        Load += (_, _) => { try { newsSplit.SplitterDistance = Math.Max(300, newsSplit.Width - 430); } catch { } };
+        rightSplit.Panel1.Controls.Add(grid);
         var logBox = new GroupBox { Text = "下載紀錄", Dock = DockStyle.Fill };
         logBox.Controls.Add(txtLog);
         rightSplit.Panel2.Controls.Add(logBox);
@@ -302,8 +297,6 @@ public class MainForm : Form
             if (cboSort.SelectedIndex == idx) chkDesc.Checked = !chkDesc.Checked;
             else { cboSort.SelectedIndex = idx; }
         };
-        newsTimer.Tick += async (_, _) => { newsTimer.Stop(); await LoadNewsAsync(); };
-        grid.SelectionChanged += (_, _) => { newsTimer.Stop(); newsTimer.Start(); };
         grid.CellDoubleClick += (_, e) => { if (e.RowIndex >= 0) OpenDetail(grid.Rows[e.RowIndex].Tag as StockMetrics); };
         grid.CellFormatting += GridCellFormatting;
         grid.KeyDown += (_, e) => { if (e.KeyCode == Keys.Enter && grid.CurrentRow != null) { OpenDetail(grid.CurrentRow.Tag as StockMetrics); e.Handled = true; } };
@@ -369,93 +362,6 @@ public class MainForm : Form
         var f = new DetailForm(s, watch.Contains(s.Code));
         f.WatchChanged += (code, on) => { if (on) watch.Add(code); else watch.Remove(code); SaveSettings(); ApplyFilter(); };
         f.Show(this);
-    }
-
-    // ================= 個股新聞 =================
-
-    readonly System.Windows.Forms.Timer newsTimer = new() { Interval = 350 };
-    readonly Label lblNewsTitle = new() { Dock = DockStyle.Top, Height = 30, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(6, 0, 0, 0), Text = "個股新聞（點選左側股票）" };
-    readonly FlowLayoutPanel newsList = new() { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, BackColor = Color.White, Padding = new Padding(4) };
-    string? newsCode;
-    CancellationTokenSource? newsCts;
-    public int NewsCount { get; private set; }
-
-    Control BuildNewsPanel()
-    {
-        var box = new Panel { Dock = DockStyle.Fill, BorderStyle = BorderStyle.FixedSingle };
-        lblNewsTitle.Font = new Font(Font, FontStyle.Bold);
-        lblNewsTitle.BackColor = Color.FromArgb(235, 241, 250);
-        var btnRefresh = new Button { Text = "重新整理", Dock = DockStyle.Right, Width = 80, FlatStyle = FlatStyle.Flat };
-        btnRefresh.Click += async (_, _) => { newsCode = null; await LoadNewsAsync(force: true); };
-        lblNewsTitle.Controls.Add(btnRefresh);
-        newsList.Resize += (_, _) => { foreach (Control c in newsList.Controls) c.MaximumSize = new Size(Math.Max(150, newsList.ClientSize.Width - 28), 0); };
-        box.Controls.Add(newsList);
-        box.Controls.Add(lblNewsTitle);
-        return box;
-    }
-
-    async Task LoadNewsAsync(bool force = false)
-    {
-        var s = Selected();
-        if (s == null)
-        {
-            newsCts?.Cancel(); newsCode = null;
-            lblNewsTitle.Text = "個股新聞（點選左側股票）"; newsList.Controls.Clear(); NewsCount = 0;
-            return;
-        }
-        if (!force && s.Code == newsCode) return;
-        newsCode = s.Code;
-        newsCts?.Cancel();
-        newsCts = new CancellationTokenSource();
-        var token = newsCts.Token;
-        lblNewsTitle.Text = $"{s.Code} {s.Name} 新聞　載入中…";
-        try
-        {
-            var items = await NewsService.GetAsync(s.Code, s.Name, token);
-            if (token.IsCancellationRequested) return;
-            ShowNews(s, items);
-        }
-        catch (OperationCanceledException) { }
-        catch (Exception ex)
-        {
-            if (token.IsCancellationRequested) return;
-            lblNewsTitle.Text = $"{s.Code} {s.Name} 新聞";
-            newsList.Controls.Clear();
-            newsList.Controls.Add(new Label { Text = "新聞載入失敗：" + ex.Message, AutoSize = true, ForeColor = Color.Firebrick });
-            NewsCount = 0;
-        }
-    }
-
-    void ShowNews(StockMetrics s, List<NewsItem> items)
-    {
-        lblNewsTitle.Text = $"{s.Code} {s.Name} 新聞（{items.Count} 則）";
-        newsList.SuspendLayout();
-        newsList.Controls.Clear();
-        int w = Math.Max(150, newsList.ClientSize.Width - 28);
-        if (items.Count == 0)
-            newsList.Controls.Add(new Label { Text = "查無相關新聞", AutoSize = true, ForeColor = Color.Gray });
-        foreach (var n in items)
-        {
-            var link = new LinkLabel
-            {
-                Text = n.Title, AutoSize = true, MaximumSize = new Size(w, 0), Margin = new Padding(2, 6, 2, 0),
-                LinkBehavior = LinkBehavior.HoverUnderline, LinkColor = Color.FromArgb(20, 70, 160), Cursor = Cursors.Hand,
-            };
-            link.LinkClicked += (_, _) =>
-            {
-                try { Process.Start(new ProcessStartInfo(n.Link) { UseShellExecute = true }); link.LinkVisited = true; } catch { }
-            };
-            var meta = new Label
-            {
-                Text = $"{n.Source}　{NewsService.Ago(n.Published)}", AutoSize = true, MaximumSize = new Size(w, 0),
-                ForeColor = Color.Gray, Font = new Font(Font.FontFamily, 8.5f), Margin = new Padding(2, 1, 2, 4),
-            };
-            newsList.Controls.Add(link);
-            newsList.Controls.Add(meta);
-        }
-        newsList.ResumeLayout();
-        newsList.AutoScrollPosition = new Point(0, 0);
-        NewsCount = items.Count;
     }
 
     // ================= 資料 =================
@@ -595,8 +501,6 @@ public class MainForm : Form
             rows.Add(r);
         }
         grid.Rows.AddRange(rows.ToArray());
-        // 結果清單換了，右側新聞跟著目前選取（或第一檔）更新
-        newsTimer.Stop(); newsTimer.Start();
         foreach (DataGridViewColumn c in grid.Columns)
             c.HeaderCell.SortGlyphDirection = c.Name == sortKey ? (chkDesc.Checked ? SortOrder.Descending : SortOrder.Ascending) : SortOrder.None;
         grid.ResumeLayout();
@@ -785,15 +689,7 @@ public class MainForm : Form
             Check(grid.Rows.Count == 1, "只看自選股");
             watch.Remove(first.Code); crit.WatchlistOnly = false; LoadCriteriaToUi(); ApplyFilter();
 
-            // 點選個股 → 右側新聞
-            crit = new ScreenCriteria { UseYoY = false, UseStreak = false, CodeOrNameKeyword = "2330" };
-            LoadCriteriaToUi(); ApplyFilter();
-            grid.CurrentCell = grid.Rows[0].Cells[1];
-            for (int i = 0; i < 60 && !(lblNewsTitle.Text.Contains("2330") && lblNewsTitle.Text.Contains("則")); i++) { await Task.Delay(500); Application.DoEvents(); }
-            Check(NewsCount >= 5 && lblNewsTitle.Text.Contains("2330"), $"點選個股顯示新聞（{NewsCount} 則）");
             Check(WindowState == FormWindowState.Maximized, "啟動時最大化");
-            Shot(this, "04_main_news");
-            crit = new ScreenCriteria { UseYoY = false, UseStreak = false }; LoadCriteriaToUi(); ApplyFilter();
 
             // 預設月份不選資料不齊的月份
             var full = data!.AvailableMonths().First(k => data.Revenues.Count(r => r.Key == k) > 1500);
@@ -804,9 +700,11 @@ public class MainForm : Form
             if (w != null)
             {
                 var dw = new DetailForm(w, false);
-                dw.Show(this); Application.DoEvents(); await Task.Delay(300);
+                dw.Show(this); Application.DoEvents();
+                for (int i = 0; i < 60 && !dw.News.Loaded; i++) { await Task.Delay(500); Application.DoEvents(); }
                 Shot(dw, "05_detail_6669");
                 Check(dw.RestatedChart, "6669 明細 EPS 圖依最新股數還原");
+                Check(dw.News.NewsCount >= 5 && dw.News.TitleText.Contains("6669"), $"明細視窗右側顯示個股新聞（{dw.News.NewsCount} 則）");
                 dw.Close();
             }
 

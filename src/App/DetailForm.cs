@@ -15,12 +15,14 @@ public class DetailForm : Form
     public int RevenueRows { get; }
     public int EpsRows { get; }
     public bool RestatedChart { get; }
+    public NewsPanel News { get; } = new();
 
     public DetailForm(StockMetrics s, bool inWatch)
     {
         Text = $"{s.Code} {s.Name}　{s.Market}／{s.Industry}";
         Font = new Font("Microsoft JhengHei UI", 9.5f);
-        Width = 1250; Height = 850;
+        var wa = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1600, 900);
+        Width = Math.Min(1700, (int)(wa.Width * 0.94)); Height = Math.Min(950, (int)(wa.Height * 0.92));
         StartPosition = FormStartPosition.CenterParent;
 
         var summary = new Label
@@ -84,8 +86,14 @@ public class DetailForm : Form
         layout.Controls.Add(epsChart, 0, 1);
         layout.Controls.Add(epsGrid, 1, 1);
 
-        Controls.Add(layout);
+        // 右側：個股新聞
+        var split = new SplitContainer { Dock = DockStyle.Fill, FixedPanel = FixedPanel.Panel2 };
+        split.Panel1.Controls.Add(layout);
+        split.Panel2.Controls.Add(News);
+        Controls.Add(split);
         Controls.Add(summary);
+        Load += (_, _) => { try { split.SplitterDistance = Math.Max(500, split.Width - 420); } catch { } };
+        Shown += async (_, _) => await News.LoadAsync(s.Code, s.Name);
     }
 
     static string F(decimal? d) => d?.ToString("0.##") ?? "-";

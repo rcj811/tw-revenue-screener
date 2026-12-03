@@ -46,6 +46,8 @@ public static class NewsService
         return items;
     }
 
+    public static void Invalidate(string code) { lock (Cache) Cache.Remove(code); }
+
     static async Task<List<NewsItem>> FetchAsync(string query, CancellationToken ct)
     {
         var xml = await Http.GetStringAsync(FeedUrl(query), ct);
