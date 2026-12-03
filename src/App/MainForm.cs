@@ -778,7 +778,7 @@ public class MainForm : Form
             crit = new ScreenCriteria { UseYoY = false, UseStreak = false, CodeOrNameKeyword = "2330" };
             LoadCriteriaToUi(); ApplyFilter();
             grid.CurrentCell = grid.Rows[0].Cells[1];
-            for (int i = 0; i < 60 && NewsCount == 0; i++) { await Task.Delay(500); Application.DoEvents(); }
+            for (int i = 0; i < 60 && !(lblNewsTitle.Text.Contains("2330") && lblNewsTitle.Text.Contains("則")); i++) { await Task.Delay(500); Application.DoEvents(); }
             Check(NewsCount >= 5 && lblNewsTitle.Text.Contains("2330"), $"點選個股顯示新聞（{NewsCount} 則）");
             Check(WindowState == FormWindowState.Maximized, "啟動時最大化");
             Shot(this, "04_main_news");
