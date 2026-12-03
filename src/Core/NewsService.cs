@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Text.Json;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
@@ -11,11 +13,13 @@ namespace TwScreener.Core;
 
 public record NewsItem(string Title, string Link, string Source, DateTime? Published);
 
+/// <summary>Stale=true 表示這次更新失敗，顯示的是之前暫存的新聞</summary>
+public record NewsResult(List<NewsItem> Items, DateTime FetchedAt, bool Stale, string? Error);
+
 /// <summary>個股新聞：Google 新聞 RSS（繁體中文、台灣）</summary>
 public static class NewsService
 {
     static readonly HttpClient Http = CreateClient();
-    static readonly Dictionary<string, (DateTime At, List<NewsItem> Items)> Cache = new();
 
     static HttpClient CreateClient()
     {
@@ -27,24 +31,81 @@ public static class NewsService
     public static string FeedUrl(string query) =>
         "https://news.google.com/rss/search?q=" + Uri.EscapeDataString(query) + "&hl=zh-TW&gl=TW&ceid=TW:zh-Hant";
 
-    /// <summary>取得個股近期新聞（新到舊），10 分鐘內同一檔重複查詢走記憶體快取</summary>
-    public static async Task<List<NewsItem>> GetAsync(string code, string name, CancellationToken ct)
+    /// <summary>新聞快取多久後重新抓取</summary>
+    public static TimeSpan CacheTtl { get; set; } = TimeSpan.FromMinutes(10);
+    /// <summary>磁碟快取資料夾（null = 只用記憶體）</summary>
+    public static string? CacheDir { get; set; }
+
+    record CacheFile(DateTime FetchedAt, List<NewsItem> Items);
+
+    /// <summary>
+    /// 取得個股近期新聞（新到舊）。10 分鐘內讀暫存（記憶體＋磁碟）；超過才重新抓。
+    /// 來源：Google 新聞，失敗（例如 429 查詢太頻繁）改用 Bing 新聞；都失敗時用舊的暫存並標示為舊資料。
+    /// </summary>
+    public static async Task<NewsResult> GetAsync(string code, string name, CancellationToken ct, bool forceRefresh = false)
     {
-        lock (Cache)
-            if (Cache.TryGetValue(code, out var c) && DateTime.Now - c.At < TimeSpan.FromMinutes(10)) return c.Items;
+        var cached = ReadCache(code);
+        if (!forceRefresh && cached != null && DateTime.Now - cached.FetchedAt < CacheTtl)
+            return new NewsResult(cached.Items, cached.FetchedAt, false, null);
 
         var shortName = name.Replace("*", "").Replace("-KY", "").Replace("-創", "").Trim();
-        var items = await FetchAsync($"{shortName} {code}", ct);
-        if (items.Count < 5)
+        var errors = new List<string>();
+        List<NewsItem>? items = null;
+        try
         {
-            // 代號+名稱太少時，只用名稱加「股」再查一次
-            var more = await FetchAsync($"{shortName} 股", ct);
-            items = items.Concat(more).GroupBy(i => i.Title).Select(g => g.First()).ToList();
+            items = await FetchAsync(FeedUrl($"{shortName} {code}"), ct);
+            if (items.Count < 5)
+            {
+                var more = await FetchAsync(FeedUrl($"{shortName} 股"), ct);
+                items = items.Concat(more).ToList();
+            }
         }
-        items = items.OrderByDescending(i => i.Published ?? DateTime.MinValue).Take(40).ToList();
-        lock (Cache) Cache[code] = (DateTime.Now, items);
-        return items;
+        catch (Exception ex) when (!ct.IsCancellationRequested) { errors.Add("Google：" + Short(ex)); items = null; }
+        if (items == null || items.Count == 0)
+        {
+            try { items = await FetchAsync(BingUrl($"{shortName} {code}"), ct); }
+            catch (Exception ex) when (!ct.IsCancellationRequested) { errors.Add("Bing：" + Short(ex)); }
+        }
+        if (items == null || items.Count == 0)
+        {
+            if (cached != null) return new NewsResult(cached.Items, cached.FetchedAt, true, string.Join("；", errors));
+            if (errors.Count > 0) throw new Exception(string.Join("；", errors));
+            items = new();
+        }
+        items = items.GroupBy(i => i.Title).Select(g => g.First())
+                     .OrderByDescending(i => i.Published ?? DateTime.MinValue).Take(40).ToList();
+        WriteCache(code, new CacheFile(DateTime.Now, items));
+        return new NewsResult(items, DateTime.Now, false, null);
     }
+
+    static string Short(Exception ex) => ex is HttpRequestException h && h.StatusCode != null ? $"HTTP {(int)h.StatusCode.Value}" : ex.Message;
+
+    static readonly Dictionary<string, CacheFile> Mem = new();
+
+    static CacheFile? ReadCache(string code)
+    {
+        lock (Mem) if (Mem.TryGetValue(code, out var m)) return m;
+        if (CacheDir == null) return null;
+        try
+        {
+            var f = Path.Combine(CacheDir, $"news_{code}.json");
+            if (!File.Exists(f)) return null;
+            var c = JsonSerializer.Deserialize<CacheFile>(File.ReadAllText(f));
+            if (c != null) lock (Mem) Mem[code] = c;
+            return c;
+        }
+        catch { return null; }
+    }
+
+    static void WriteCache(string code, CacheFile c)
+    {
+        lock (Mem) Mem[code] = c;
+        if (CacheDir == null) return;
+        try { Directory.CreateDirectory(CacheDir); File.WriteAllText(Path.Combine(CacheDir, $"news_{code}.json"), JsonSerializer.Serialize(c)); } catch { }
+    }
+
+    public static string BingUrl(string query) =>
+        "https://www.bing.com/news/search?q=" + Uri.EscapeDataString(query) + "&format=rss&setlang=zh-TW&cc=TW";
 
     /// <summary>不顯示的新聞來源</summary>
     public static readonly string[] ExcludedSources = { "cmoney", "股市爆料同學會" };
@@ -54,11 +115,9 @@ public static class NewsService
                               || url.Contains(x, StringComparison.OrdinalIgnoreCase)
                               || title.EndsWith(x, StringComparison.OrdinalIgnoreCase));
 
-    public static void Invalidate(string code) { lock (Cache) Cache.Remove(code); }
-
-    static async Task<List<NewsItem>> FetchAsync(string query, CancellationToken ct)
+    static async Task<List<NewsItem>> FetchAsync(string url, CancellationToken ct)
     {
-        var xml = await Http.GetStringAsync(FeedUrl(query), ct);
+        var xml = await Http.GetStringAsync(url, ct);
         return Parse(xml);
     }
 
@@ -70,8 +129,9 @@ public static class NewsService
         {
             var title = (string?)it.Element("title") ?? "";
             var link = (string?)it.Element("link") ?? "";
-            var source = (string?)it.Element("source") ?? "";
-            var srcUrl = (string?)it.Element("source")?.Attribute("url") ?? "";
+            var srcEl = it.Element("source") ?? it.Elements().FirstOrDefault(e => e.Name.LocalName == "Source");
+            var source = (string?)srcEl ?? "";
+            var srcUrl = (string?)srcEl?.Attribute("url") ?? "";
             if (IsExcluded(source, srcUrl, title)) continue;
             DateTime? pub = ParseDate((string?)it.Element("pubDate"));
             // Google 標題格式「標題 - 來源」，去掉重複的來源

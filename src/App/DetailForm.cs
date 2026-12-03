@@ -36,21 +36,32 @@ public class DetailForm : Form
         summary.Controls.Add(chkWatch);
 
         var hist = s.RevenueHistory.Skip(Math.Max(0, s.RevenueHistory.Count - 36)).ToList();
-        var revChart = new BarLineChart
+        revHist = hist;
+        var revChart = new ComboChart
         {
-            Dock = DockStyle.Fill, Title = "月營收（億元，長條）與年增率（%，折線）",
+            Dock = DockStyle.Fill, Title = "月營收、年增率與股價", LeftAxisUnit = "億元", ShowBarValues = false,
             Labels = hist.Select(r => r.Month == 1 ? $"{r.Year % 100}/1" : r.Month.ToString()).ToList(),
-            Bars = hist.Select(r => (double)(r.Revenue / 100000m)).ToList(),
-            Line = hist.Select(r => Screener.YoYOf(r) is decimal y ? (double?)y : null).ToList(),
+            HoverLabels = hist.Select(r => $"{r.Year}/{r.Month:00}").ToList(),
+            BarSeries = { new ChartSeries { Name = "月營收（億元）", Color = Color.FromArgb(120, 160, 210), Unit = " 億", Values = hist.Select(r => (double?)(double)(r.Revenue / 100000m)).ToList() } },
+            LineSeries =
+            {
+                new ChartSeries { Name = "營收年增率（%）", Color = Color.Firebrick, Unit = "%", Axis = 0, Values = hist.Select(r => Screener.YoYOf(r) is decimal y ? (double?)y : null).ToList() },
+                new ChartSeries { Name = "股價（月底收盤）", Color = Color.FromArgb(40, 140, 90), Unit = " 元", Axis = 1, Values = hist.Select(_ => (double?)null).ToList() },
+            },
         };
+        this.revChart = revChart;
         var eh = s.QuarterEpsHistory.Skip(Math.Max(0, s.QuarterEpsHistory.Count - 12)).ToList();
         // 股本有變動時，圖表改用「依最新股數還原」的 EPS，前後季才能比較
         bool restate = s.ShareChange is decimal chg && Math.Abs(chg) >= 3 && eh.All(e => s.RestatedEps(e) != null);
-        var epsChart = new BarLineChart
+        var epsChart = new ComboChart
         {
-            Dock = DockStyle.Fill, Title = restate ? $"單季 EPS（元，依最新股數還原；股本變動 {s.ShareChange:+0.#;-0.#}%）" : "單季 EPS（元）",
+            Dock = DockStyle.Fill, Title = restate ? $"單季 EPS（依最新股數還原，股本變動 {s.ShareChange:+0.#;-0.#}%）" : "單季 EPS", LeftAxisUnit = "元",
             Labels = eh.Select(e => $"{e.Year % 100}Q{e.Quarter}").ToList(),
-            Bars = eh.Select(e => (double)(restate ? s.RestatedEps(e)!.Value : e.Eps)).ToList(),
+            HoverLabels = eh.Select(e => $"{e.Year} 第 {e.Quarter} 季").ToList(),
+            BarSeries = { new ChartSeries { Name = restate ? "還原單季 EPS（元）" : "單季 EPS（元）", Color = Color.FromArgb(91, 142, 204), Unit = " 元",
+                Values = eh.Select(e => (double?)(double)(restate ? s.RestatedEps(e)!.Value : e.Eps)).ToList() } },
+            LineSeries = { new ChartSeries { Name = "單季淨利（億元）", Color = Color.FromArgb(230, 140, 40), Unit = " 億", Axis = 0,
+                Values = eh.Select(e => e.NetIncome is decimal ni ? (double?)(double)(ni / 100000m) : null).ToList() } },
         };
         RestatedChart = restate;
 
@@ -77,11 +88,15 @@ public class DetailForm : Form
         EpsRows = epsGrid.Rows.Count;
 
         // 年度 EPS 與股利（盈餘所屬年度）
-        divChart = new GroupedBarChart
+        divChart = new ComboChart
         {
-            Dock = DockStyle.Fill, Title = "年度 EPS 與股利（元／股，依盈餘所屬年度）",
-            SeriesNames = new() { "EPS", "現金股利", "股票股利" },
-            SeriesColors = new() { Color.FromArgb(91, 142, 204), Color.FromArgb(232, 150, 60), Color.FromArgb(120, 180, 110) },
+            Dock = DockStyle.Fill, Title = "年度 EPS 與股利（依盈餘所屬年度）", LeftAxisUnit = "元／股",
+            BarSeries =
+            {
+                new ChartSeries { Name = "年度 EPS", Color = Color.FromArgb(91, 142, 204), Unit = " 元" },
+                new ChartSeries { Name = "現金股利", Color = Color.FromArgb(232, 150, 60), Unit = " 元" },
+                new ChartSeries { Name = "股票股利", Color = Color.FromArgb(120, 180, 110), Unit = " 元" },
+            },
         };
         divGrid = MakeGrid();
         divGrid.Columns.Add("y", "年度"); divGrid.Columns.Add("eps", "EPS"); divGrid.Columns.Add("cash", "現金股利");
@@ -112,13 +127,42 @@ public class DetailForm : Form
         Shown += async (_, _) =>
         {
             var news = News.LoadAsync(s.Code, s.Name);
+            var price = LoadPricesAsync();
             await LoadDividendsAsync();
+            await price;
             await news;
         };
     }
 
     readonly StockMetrics stock;
-    readonly GroupedBarChart divChart;
+    readonly ComboChart divChart;
+    readonly ComboChart revChart;
+    readonly List<MonthlyRevenue> revHist;
+    public ComboChart RevenueChart => revChart;
+    public ComboChart DividendChart => divChart;
+    public bool PriceLoaded { get; private set; }
+    public int PricePoints { get; private set; }
+
+    /// <summary>股價：每月月底收盤，對齊營收月份畫在營收圖上</summary>
+    async System.Threading.Tasks.Task LoadPricesAsync()
+    {
+        try
+        {
+            var px = await new PriceHistoryService(DataService.DefaultCacheDir).GetMonthlyAsync(stock.Code, 4, System.Threading.CancellationToken.None);
+            if (IsDisposed) return;
+            var byKey = px.ToDictionary(p => p.Key);
+            revChart.LineSeries[1].Values = revHist.Select(r => byKey.TryGetValue(r.Key, out var p) ? (double?)(double)p.Close : null).ToList();
+            PricePoints = revChart.LineSeries[1].Values.Count(v => v != null);
+            revChart.Invalidate();
+        }
+        catch (Exception ex)
+        {
+            if (IsDisposed) return;
+            revChart.LineSeries[1].Name = "股價（載入失敗：" + ex.Message + "）";
+            revChart.Invalidate();
+        }
+        PriceLoaded = true;
+    }
     readonly DataGridView divGrid;
     public bool DividendsLoaded { get; private set; }
     public int DividendYears { get; private set; }
@@ -147,13 +191,11 @@ public class DetailForm : Form
         var years = epsByYear.Keys.Concat(divByYear.Keys).Distinct().OrderBy(y => y).ToList();
         years = years.Skip(Math.Max(0, years.Count - 7)).ToList();
         divChart.Labels = years.Select(y => y.ToString()).ToList();
+        divChart.HoverLabels = years.Select(y => $"{y} 年度（{y + 1} 年發放）").ToList();
         double? none = divs == null ? null : 0.0;
-        divChart.Values = years.Select(y => new List<double?>
-        {
-            epsByYear.TryGetValue(y, out var e) ? (double?)(double)e : null,
-            divByYear.TryGetValue(y, out var d) ? (double?)(double)d.Cash : none,
-            divByYear.TryGetValue(y, out var d2) ? (double?)(double)d2.Stock : none,
-        }).ToList();
+        divChart.BarSeries[0].Values = years.Select(y => epsByYear.TryGetValue(y, out var e) ? (double?)(double)e : null).ToList();
+        divChart.BarSeries[1].Values = years.Select(y => divByYear.TryGetValue(y, out var d) ? (double?)(double)d.Cash : none).ToList();
+        divChart.BarSeries[2].Values = years.Select(y => divByYear.TryGetValue(y, out var d) ? (double?)(double)d.Stock : none).ToList();
         divChart.Message = message;
         divChart.Invalidate();
 
@@ -190,175 +232,236 @@ public class DetailForm : Form
     }
 }
 
-/// <summary>多組並排柱狀圖（每個年度 N 根柱子）</summary>
-public class GroupedBarChart : Control
+/// <summary>圖表的一組資料（長條或折線）</summary>
+public class ChartSeries
+{
+    public string Name { get; set; } = "";
+    public Color Color { get; set; } = Color.SteelBlue;
+    public List<double?> Values { get; set; } = new();
+    public string Unit { get; set; } = "";
+    public string Format { get; set; } = "0.##";
+    /// <summary>折線用：0 = 右側第一刻度、1 = 右側第二刻度</summary>
+    public int Axis { get; set; }
+    public string FormatValue(double? v) => v == null ? "-" : v.Value.ToString(Math.Abs(v.Value) >= 1000 ? "N0" : Format) + Unit;
+}
+
+/// <summary>
+/// 長條＋折線組合圖（不依賴外部套件）：
+/// 長條用左側刻度，可多組並排；折線最多兩條各自用右側刻度；
+/// 右上角圖例說明每個顏色代表什麼；滑鼠移到某一期會顯示該期所有數值。
+/// </summary>
+public class ComboChart : Control
 {
     public string Title { get; set; } = "";
     public string? Message { get; set; }
-    public List<string> Labels { get; set; } = new();
-    public List<string> SeriesNames { get; set; } = new();
-    public List<Color> SeriesColors { get; set; } = new();
-    public List<List<double?>> Values { get; set; } = new(); // [組][序列]
+    public List<string> Labels { get; set; } = new();       // X 軸標籤（短）
+    public List<string> HoverLabels { get; set; } = new();  // 提示框標題（完整）
+    public List<ChartSeries> BarSeries { get; set; } = new();
+    public List<ChartSeries> LineSeries { get; set; } = new();
+    public bool ShowBarValues { get; set; } = true;
+    public string LeftAxisUnit { get; set; } = "";
+    public int HoverIndex { get; private set; } = -1;
 
-    public GroupedBarChart() { DoubleBuffered = true; ResizeRedraw = true; BackColor = Color.White; }
+    RectangleF area;
+    int count;
+
+    public ComboChart()
+    {
+        DoubleBuffered = true; ResizeRedraw = true; BackColor = Color.White;
+        MouseMove += (_, e) => SetHover(IndexAt(e.X));
+        MouseLeave += (_, _) => SetHover(-1);
+    }
+
+    int IndexAt(float x)
+    {
+        if (count == 0 || area.Width <= 0 || x < area.Left || x > area.Right) return -1;
+        return Math.Clamp((int)((x - area.Left) / (area.Width / count)), 0, count - 1);
+    }
+
+    public void SetHover(int idx)
+    {
+        if (idx == HoverIndex) return;
+        HoverIndex = idx;
+        Invalidate();
+    }
+
+    /// <summary>提示框內容（測試也會用到）</summary>
+    public List<string> HoverLines(int i)
+    {
+        var lines = new List<string> { i < HoverLabels.Count ? HoverLabels[i] : (i < Labels.Count ? Labels[i] : "") };
+        foreach (var s in BarSeries.Concat(LineSeries))
+            if (i < s.Values.Count) lines.Add($"{s.Name}：{s.FormatValue(s.Values[i])}");
+        return lines;
+    }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.Clear(BackColor);
-        using var titleFont = new Font(Font.FontFamily, 10f * UiFont.Scale, FontStyle.Bold);
-        using var small = new Font(Font.FontFamily, 8f * UiFont.Scale);
+        float sc = UiFont.Scale;
+        using var titleFont = new Font(Font.FontFamily, 10f * sc, FontStyle.Bold);
+        using var small = new Font(Font.FontFamily, 8f * sc);
         g.DrawString(Title, titleFont, Brushes.Black, 8, 4);
-        // 圖例：放在標題右邊；寬度不夠時改放到標題下一行
+
+        // ---- 圖例 ----
+        var all = BarSeries.Select(x => (x, bar: true)).Concat(LineSeries.Select(x => (x, bar: false))).ToList();
         var titleSz = g.MeasureString(Title, titleFont);
-        float legendW = SeriesNames.Sum(n => g.MeasureString(n, small).Width + 22);
+        float box = 12 * sc;
+        float legendW = all.Sum(a => g.MeasureString(a.x.Name, small).Width + box + 10);
         bool secondLine = 8 + titleSz.Width + 16 + legendW > Width - 10;
         float ly = secondLine ? 6 + titleSz.Height : 6;
-        float lx = Width - 10;
-        for (int i = SeriesNames.Count - 1; i >= 0; i--)
+        float lx = Width - 10 - legendW;
+        foreach (var (sr, bar) in all)
         {
-            var sz = g.MeasureString(SeriesNames[i], small);
-            lx -= sz.Width + 22;
-            using var b = new SolidBrush(i < SeriesColors.Count ? SeriesColors[i] : Color.Gray);
-            float box = 12 * UiFont.Scale;
-            g.FillRectangle(b, lx, ly + (sz.Height - box) / 2, box, box);
-            g.DrawString(SeriesNames[i], small, Brushes.Black, lx + box + 2, ly);
+            var sz = g.MeasureString(sr.Name, small);
+            using var b = new SolidBrush(sr.Color);
+            if (bar) g.FillRectangle(b, lx, ly + (sz.Height - box) / 2, box, box);
+            else
+            {
+                using var p = new Pen(sr.Color, 2.5f);
+                float cy = ly + sz.Height / 2;
+                g.DrawLine(p, lx, cy, lx + box, cy);
+                g.FillEllipse(b, lx + box / 2 - 3, cy - 3, 6, 6);
+            }
+            g.DrawString(sr.Name, small, Brushes.Black, lx + box + 2, ly);
+            lx += sz.Width + box + 10;
         }
         float top = (secondLine ? ly + g.MeasureString("字", small).Height : titleSz.Height + 6) + 8;
+
+        count = Labels.Count;
         if (!string.IsNullOrEmpty(Message)) g.DrawString(Message, Font, Brushes.Gray, 10, top);
-        if (Labels.Count == 0 || Values.Count == 0) { if (string.IsNullOrEmpty(Message)) g.DrawString("無資料", Font, Brushes.Gray, 10, top); return; }
+        if (count == 0) { if (string.IsNullOrEmpty(Message)) g.DrawString("無資料", Font, Brushes.Gray, 10, top); return; }
 
-        var area = new RectangleF(50 * UiFont.Scale, top, Width - 50 * UiFont.Scale - 20, Height - top - 28 * UiFont.Scale);
-        if (area.Width < 50 || area.Height < 40) return;
-        var all = Values.SelectMany(v => v).Where(v => v != null).Select(v => v!.Value).ToList();
-        double max = Math.Max(0, all.Count == 0 ? 1 : all.Max()), min = Math.Min(0, all.Count == 0 ? 0 : all.Min());
-        if (max == min) max = min + 1;
-        max *= 1.12; // 留空間放數值
-        float Y(double v) => (float)(area.Bottom - (v - min) / (max - min) * area.Height);
+        var axes = LineSeries.Select(l => l.Axis).Distinct().Count();
+        float rightPad = 14 + axes * 46 * sc;
+        area = new RectangleF(54 * sc, top + 6, Width - 54 * sc - rightPad, Height - top - 6 - 26 * sc);
+        if (area.Width < 60 || area.Height < 40) return;
 
+        // ---- 長條刻度（左）----
+        var bv = BarSeries.SelectMany(x => x.Values).Where(v => v != null).Select(v => v!.Value).ToList();
+        double bMax = Math.Max(0, bv.Count == 0 ? 1 : bv.Max()), bMin = Math.Min(0, bv.Count == 0 ? 0 : bv.Min());
+        if (bMax == bMin) bMax = bMin + 1;
+        if (ShowBarValues) bMax += (bMax - bMin) * 0.08;
+        float Yb(double v) => (float)(area.Bottom - (v - bMin) / (bMax - bMin) * area.Height);
         using var gridPen = new Pen(Color.Gainsboro);
+        var leftBrush = new SolidBrush(BarSeries.Count == 1 ? Color.FromArgb(70, 110, 170) : Color.DimGray);
         for (int i = 0; i <= 4; i++)
         {
-            double v = min + (max - min) * i / 4;
-            g.DrawLine(gridPen, area.Left, Y(v), area.Right, Y(v));
-            var s = v.ToString(Math.Abs(max) >= 100 ? "N0" : "0.#");
+            double v = bMin + (bMax - bMin) * i / 4;
+            g.DrawLine(gridPen, area.Left, Yb(v), area.Right, Yb(v));
+            var s = v.ToString(Math.Abs(bMax) >= 100 ? "N0" : "0.##");
             var sz = g.MeasureString(s, small);
-            g.DrawString(s, small, Brushes.DimGray, area.Left - sz.Width - 2, Y(v) - sz.Height / 2);
+            g.DrawString(s, small, leftBrush, area.Left - sz.Width - 2, Yb(v) - sz.Height / 2);
         }
-        int groups = Labels.Count, series = Math.Max(1, SeriesNames.Count);
-        float slot = area.Width / groups;
-        float bw = Math.Max(3, slot * 0.8f / series);
-        float y0 = Y(0);
-        for (int gi = 0; gi < groups && gi < Values.Count; gi++)
+        if (LeftAxisUnit.Length > 0) g.DrawString(LeftAxisUnit, small, leftBrush, 2, area.Top - g.MeasureString("字", small).Height - 1);
+        leftBrush.Dispose();
+
+        float slot = area.Width / count;
+        // 滑鼠所在的期別底色
+        if (HoverIndex >= 0 && HoverIndex < count)
+            using (var hb = new SolidBrush(Color.FromArgb(40, 30, 90, 200)))
+                g.FillRectangle(hb, area.Left + slot * HoverIndex, area.Top, slot, area.Height);
+
+        // ---- 長條 ----
+        int ns = Math.Max(1, BarSeries.Count);
+        float bw = Math.Max(2, slot * (ns == 1 ? 0.65f : 0.8f) / ns);
+        float y0 = Yb(0);
+        bool showVals = ShowBarValues && count * ns <= 24;
+        for (int i = 0; i < count; i++)
         {
-            float gx = area.Left + slot * gi + (slot - bw * series) / 2;
-            for (int si = 0; si < series && si < Values[gi].Count; si++)
+            float gx = area.Left + slot * i + (slot - bw * ns) / 2;
+            for (int si = 0; si < BarSeries.Count; si++)
             {
-                var v = Values[gi][si];
-                if (v == null) continue;
-                float x = gx + bw * si, y = Y(v.Value);
-                using var b = new SolidBrush(si < SeriesColors.Count ? SeriesColors[si] : Color.Gray);
-                g.FillRectangle(b, x, Math.Min(y, y0), bw - 1, Math.Max(1, Math.Abs(y0 - y)));
-                if (v.Value != 0)
+                var sr = BarSeries[si];
+                if (i >= sr.Values.Count || sr.Values[i] is not double v) continue;
+                float x = gx + bw * si, y = Yb(v);
+                var c = v >= 0 ? sr.Color : Color.FromArgb(120, 190, 140);
+                using var br = new SolidBrush(i == HoverIndex ? ControlPaint.Dark(c, 0.1f) : c);
+                g.FillRectangle(br, x, Math.Min(y, y0), bw - (ns > 1 ? 1 : 0), Math.Max(1, Math.Abs(y0 - y)));
+                if (showVals && v != 0)
                 {
-                    var vs = v.Value.ToString(Math.Abs(v.Value) >= 100 ? "N0" : "0.##");
+                    var vs = v.ToString(Math.Abs(v) >= 100 ? "N0" : "0.##");
                     var sz = g.MeasureString(vs, small);
                     g.DrawString(vs, small, Brushes.Black, x + bw / 2 - sz.Width / 2, Math.Min(y, y0) - sz.Height);
                 }
             }
-            var lab = Labels[gi];
-            var lsz = g.MeasureString(lab, small);
-            g.DrawString(lab, small, Brushes.DimGray, area.Left + slot * gi + slot / 2 - lsz.Width / 2, area.Bottom + 3);
         }
-        g.DrawRectangle(Pens.Silver, area.X, area.Y, area.Width, area.Height);
-    }
-}
-
-/// <summary>簡單的長條＋折線圖（不依賴外部套件）</summary>
-public class BarLineChart : Control
-{
-    public string Title { get; set; } = "";
-    public List<string> Labels { get; set; } = new();
-    public List<double> Bars { get; set; } = new();
-    public List<double?> Line { get; set; } = new();
-
-    public BarLineChart() { DoubleBuffered = true; ResizeRedraw = true; BackColor = Color.White; }
-
-    protected override void OnPaint(PaintEventArgs e)
-    {
-        var g = e.Graphics;
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-        g.Clear(BackColor);
-        using var titleFont = new Font(Font.FontFamily, 10f * UiFont.Scale, FontStyle.Bold);
-        g.DrawString(Title, titleFont, Brushes.Black, 8, 4);
-        if (Bars.Count == 0) { g.DrawString("無資料", Font, Brushes.Gray, 10, 30); return; }
-
-        var area = new RectangleF(60, 30, Width - 120, Height - 60);
-        if (area.Width < 50 || area.Height < 50) return;
-
-        double bMax = Math.Max(0, Bars.Max()), bMin = Math.Min(0, Bars.Min());
-        if (bMax == bMin) bMax = bMin + 1;
-        float Yb(double v) => (float)(area.Bottom - (v - bMin) / (bMax - bMin) * area.Height);
-
-        using var gridPen = new Pen(Color.Gainsboro);
-        using var small = new Font(Font.FontFamily, 8f * UiFont.Scale);
-        for (int i = 0; i <= 4; i++)
+        // X 軸標籤
+        int every = Math.Max(1, (int)Math.Ceiling(count / (area.Width / (40f * sc))));
+        for (int i = 0; i < count; i++)
         {
-            double v = bMin + (bMax - bMin) * i / 4;
-            float y = Yb(v);
-            g.DrawLine(gridPen, area.Left, y, area.Right, y);
-            var s = Fmt(v);
-            var sz = g.MeasureString(s, small);
-            g.DrawString(s, small, Brushes.SteelBlue, area.Left - sz.Width - 2, y - sz.Height / 2);
+            if (i % every != 0 && i != count - 1) continue;
+            var lab = Labels[i];
+            var sz = g.MeasureString(lab, small);
+            g.DrawString(lab, small, Brushes.DimGray, area.Left + slot * i + slot / 2 - sz.Width / 2, area.Bottom + 3);
         }
 
-        float slot = area.Width / Bars.Count;
-        float bw = Math.Max(2, slot * 0.65f);
-        float y0 = Yb(0);
-        for (int i = 0; i < Bars.Count; i++)
+        // ---- 折線（各自的右側刻度）----
+        int axisNo = 0;
+        foreach (var grp in LineSeries.GroupBy(l => l.Axis).OrderBy(x => x.Key))
         {
-            float x = area.Left + slot * i + (slot - bw) / 2;
-            float y = Yb(Bars[i]);
-            var color = Bars[i] >= 0 ? Color.FromArgb(120, 160, 210) : Color.FromArgb(120, 190, 140);
-            using var br = new SolidBrush(color);
-            g.FillRectangle(br, x, Math.Min(y, y0), bw, Math.Abs(y0 - y));
-            int every = Math.Max(1, (int)Math.Ceiling(Bars.Count / (area.Width / 38f)));
-            if (i % every == 0 || i == Bars.Count - 1)
-            {
-                var lab = i < Labels.Count ? Labels[i] : "";
-                var sz = g.MeasureString(lab, small);
-                g.DrawString(lab, small, Brushes.DimGray, area.Left + slot * i + slot / 2 - sz.Width / 2, area.Bottom + 3);
-            }
-            if (Bars.Count <= 16)
-            {
-                var vs = Fmt(Bars[i]);
-                var sz = g.MeasureString(vs, small);
-                g.DrawString(vs, small, Brushes.Black, area.Left + slot * i + slot / 2 - sz.Width / 2, Math.Min(y, y0) - sz.Height);
-            }
-        }
-
-        var pts = Line.Select((v, i) => (v, i)).Where(p => p.v != null).ToList();
-        if (pts.Count > 1)
-        {
-            double lMax = pts.Max(p => p.v!.Value), lMin = pts.Min(p => p.v!.Value);
-            lMax = Math.Max(lMax, 0); lMin = Math.Min(lMin, 0);
-            if (lMax == lMin) lMax = lMin + 1;
+            var vals = grp.SelectMany(l => l.Values).Where(v => v != null).Select(v => v!.Value).ToList();
+            if (vals.Count == 0) { axisNo++; continue; }
+            double lMax = vals.Max(), lMin = vals.Min();
+            if (grp.Any(l => l.Unit == "%")) { lMax = Math.Max(lMax, 0); lMin = Math.Min(lMin, 0); }
+            double pad = (lMax - lMin) * 0.06; if (pad == 0) pad = Math.Abs(lMax) * 0.1 + 1;
+            lMax += pad; lMin -= grp.Any(l => l.Unit == "%") ? 0 : pad;
             float Yl(double v) => (float)(area.Bottom - (v - lMin) / (lMax - lMin) * area.Height);
-            using var zeroPen = new Pen(Color.IndianRed) { DashStyle = DashStyle.Dash };
-            g.DrawLine(zeroPen, area.Left, Yl(0), area.Right, Yl(0));
+            var col = grp.First().Color;
+            float ax = area.Right + 4 + axisNo * 46 * sc;
+            using var axBrush = new SolidBrush(col);
             for (int i = 0; i <= 4; i++)
             {
                 double v = lMin + (lMax - lMin) * i / 4;
-                g.DrawString(v.ToString("0") + "%", small, Brushes.Firebrick, area.Right + 4, Yl(v) - 7);
+                var unit = grp.First().Unit;
+                g.DrawString(v.ToString(Math.Abs(lMax) >= 1000 ? "N0" : "0") + unit, small, axBrush, ax, Yl(v) - 7 * sc);
             }
-            using var pen = new Pen(Color.Firebrick, 2f);
-            var arr = pts.Select(p => new PointF(area.Left + slot * p.i + slot / 2, Yl(p.v!.Value))).ToArray();
-            g.DrawLines(pen, arr);
-            foreach (var p in arr) g.FillEllipse(Brushes.Firebrick, p.X - 2.5f, p.Y - 2.5f, 5, 5);
+            if (grp.Any(l => l.Unit == "%"))
+                using (var zp = new Pen(Color.FromArgb(150, col)) { DashStyle = DashStyle.Dash }) g.DrawLine(zp, area.Left, Yl(0), area.Right, Yl(0));
+            foreach (var l in grp)
+            {
+                var pts = l.Values.Select((v, i) => (v, i)).Where(p => p.v != null && p.i < count)
+                    .Select(p => new PointF(area.Left + slot * p.i + slot / 2, Yl(p.v!.Value))).ToArray();
+                if (pts.Length > 1) using (var pen = new Pen(l.Color, 2f)) g.DrawLines(pen, pts);
+                using var b = new SolidBrush(l.Color);
+                foreach (var p in pts) g.FillEllipse(b, p.X - 2.5f, p.Y - 2.5f, 5, 5);
+                if (HoverIndex >= 0 && HoverIndex < l.Values.Count && l.Values[HoverIndex] is double hv)
+                {
+                    var hp = new PointF(area.Left + slot * HoverIndex + slot / 2, Yl(hv));
+                    g.FillEllipse(b, hp.X - 5, hp.Y - 5, 10, 10);
+                    g.DrawEllipse(Pens.White, hp.X - 5, hp.Y - 5, 10, 10);
+                }
+            }
+            axisNo++;
         }
         g.DrawRectangle(Pens.Silver, area.X, area.Y, area.Width, area.Height);
-    }
 
-    static string Fmt(double v) => Math.Abs(v) >= 100 ? v.ToString("N0") : v.ToString("0.##");
+        // ---- 提示框 ----
+        if (HoverIndex >= 0 && HoverIndex < count)
+        {
+            var lines = HoverLines(HoverIndex);
+            using var bold = new Font(Font.FontFamily, 9f * sc, FontStyle.Bold);
+            using var tf = new Font(Font.FontFamily, 9f * sc);
+            float w = lines.Select((t, i) => g.MeasureString(t, i == 0 ? bold : tf).Width).Max() + 16;
+            float lh = g.MeasureString("字", tf).Height;
+            float h = lh * lines.Count + 10;
+            float cx = area.Left + slot * HoverIndex + slot / 2;
+            float tx = cx + 14 + w > Width ? cx - 14 - w : cx + 14;
+            float ty = area.Top + 6;
+            using (var bg = new SolidBrush(Color.FromArgb(240, 255, 255, 255))) g.FillRectangle(bg, tx, ty, w, h);
+            g.DrawRectangle(Pens.Gray, tx, ty, w, h);
+            var series = BarSeries.Concat(LineSeries).ToList();
+            for (int i = 0; i < lines.Count; i++)
+            {
+                float yy = ty + 5 + lh * i;
+                if (i > 0 && i - 1 < series.Count)
+                {
+                    using var sb = new SolidBrush(series[i - 1].Color);
+                    g.FillRectangle(sb, tx + 5, yy + lh / 2 - 4, 8, 8);
+                }
+                g.DrawString(lines[i], i == 0 ? bold : tf, Brushes.Black, tx + (i == 0 ? 6 : 16), yy);
+            }
+        }
+    }
 }

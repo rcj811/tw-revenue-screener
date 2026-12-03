@@ -807,7 +807,16 @@ public class MainForm : Form
                 Shot(dw, "05_detail_6669");
                 Check(dw.RestatedChart, "6669 明細 EPS 圖依最新股數還原");
                 Check(dw.News.NewsCount >= 5 && dw.News.TitleText.Contains("6669"), $"明細視窗右側顯示個股新聞（{dw.News.NewsCount} 則）");
-                for (int i = 0; i < 60 && !dw.DividendsLoaded; i++) { await Task.Delay(500); Application.DoEvents(); }
+                for (int i = 0; i < 60 && !(dw.DividendsLoaded && dw.PriceLoaded); i++) { await Task.Delay(500); Application.DoEvents(); }
+                Check(dw.PricePoints >= 24, $"營收圖加上股價（{dw.PricePoints} 個月）");
+                int last = dw.RevenueChart.Labels.Count - 1;
+                dw.RevenueChart.SetHover(last);
+                var hl = dw.RevenueChart.HoverLines(last);
+                Check(hl.Count == 4 && hl[1].StartsWith("月營收") && hl[2].StartsWith("營收年增率") && hl[3].StartsWith("股價") && !hl[3].EndsWith("-"),
+                    "滑鼠移到月份顯示營收/年增率/股價：" + string.Join(" | ", hl));
+                dw.DividendChart.SetHover(dw.DividendChart.Labels.Count - 1);
+                var dl = dw.DividendChart.HoverLines(dw.DividendChart.Labels.Count - 1);
+                Check(dl.Count == 4 && dl[2].StartsWith("現金股利"), "滑鼠移到年度顯示 EPS/股利：" + string.Join(" | ", dl));
                 Check(dw.WindowState == FormWindowState.Maximized, "明細視窗最大化");
                 Check(dw.DividendsLoaded && dw.DividendYears >= 3 && w.AnnualEps.Count >= 5, $"明細視窗年度 EPS（{w.AnnualEps.Count} 年）與股利（{dw.DividendYears} 年）");
                 await Task.Delay(300);

@@ -10,6 +10,7 @@ static class Program
     static int Main(string[] args)
     {
         ApplicationConfiguration.Initialize();
+        TwScreener.Core.NewsService.CacheDir = System.IO.Path.Combine(TwScreener.Core.DataService.DefaultCacheDir, "news");
         bool smoke = args.Contains("--smoketest");
         var form = new MainForm(smoke);
         Application.Run(form);

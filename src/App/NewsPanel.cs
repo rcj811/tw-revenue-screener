@@ -20,13 +20,14 @@ public class NewsPanel : Panel
     public int NewsCount { get; private set; }
     public bool Loaded { get; private set; }
     public string TitleText => title.Text;
+    public bool Stale { get; private set; }
 
     public NewsPanel()
     {
         Dock = DockStyle.Fill;
         BorderStyle = BorderStyle.FixedSingle;
         var btn = new Button { Text = "重新整理", Dock = DockStyle.Right, Width = 80, FlatStyle = FlatStyle.Flat };
-        btn.Click += async (_, _) => { NewsService.Invalidate(code); await LoadAsync(code, name); };
+        btn.Click += async (_, _) => await LoadAsync(code, name, force: true);
         title.Controls.Add(btn);
         list.Resize += (_, _) => { foreach (Control c in list.Controls) c.MaximumSize = new Size(ItemWidth, 0); };
         Controls.Add(list);
@@ -35,7 +36,7 @@ public class NewsPanel : Panel
 
     int ItemWidth => Math.Max(150, list.ClientSize.Width - 28);
 
-    public async Task LoadAsync(string stockCode, string stockName)
+    public async Task LoadAsync(string stockCode, string stockName, bool force = false)
     {
         code = stockCode; name = stockName;
         title.Font = new Font(Font, FontStyle.Bold);
@@ -46,9 +47,13 @@ public class NewsPanel : Panel
         title.Text = $"{code} {name} 新聞　載入中…";
         try
         {
-            var items = await NewsService.GetAsync(code, name, token);
+            var r = await NewsService.GetAsync(code, name, token, force);
             if (token.IsCancellationRequested || IsDisposed) return;
-            Show(items);
+            Show(r.Items);
+            var age = DateTime.Now - r.FetchedAt;
+            string when = age.TotalMinutes < 1 ? "剛更新" : $"{(int)age.TotalMinutes} 分鐘前更新";
+            title.Text = $"{code} {name} 新聞（{r.Items.Count} 則，{when}{(r.Stale ? "，暫時無法更新" : "")}）";
+            Stale = r.Stale;
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)

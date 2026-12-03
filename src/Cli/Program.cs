@@ -158,6 +158,18 @@ Console.WriteLine("== 1. 計算邏輯（假資料）==");
         string.Join(" ", dv.Select(d => $"{d.Year}:{d.Cash}/{d.Stock}")));
     Check(A.AnnualEps.Count == 2 && A.AnnualEps[0] == new YearValue(2024, 4) && A.AnnualEps[1] == new YearValue(2025, 6), "年度 EPS 序列", string.Join(",", A.AnnualEps));
 
+    var bingXml = "<rss xmlns:News=\"https://www.bing.com/news/search?q=x\"><channel><item><title>台積電法說會</title><link>https://www.bing.com/news/apiclick.aspx?url=x</link>" +
+                  "<pubDate>Thu, 03 Dec 2026 05:00:00 GMT</pubDate><News:Source>中央社</News:Source></item>" +
+                  "<item><title>某文章</title><link>https://www.bing.com/news/apiclick.aspx?url=y</link><News:Source>CMoney</News:Source></item></channel></rss>";
+    var bn = NewsService.Parse(bingXml);
+    Check(bn.Count == 1 && bn[0].Source == "中央社", "解析 Bing 新聞（含來源、排除 CMoney）");
+    var pxJson = "{\"msg\":\"success\",\"status\":200,\"data\":[" +
+        "{\"date\":\"2026-09-29\",\"close\":100.0,\"max\":105.0,\"min\":99.0},{\"date\":\"2026-09-30\",\"close\":102.0,\"max\":103.0,\"min\":98.0}," +
+        "{\"date\":\"2026-10-01\",\"close\":0.0,\"max\":0.0,\"min\":0.0},{\"date\":\"2026-10-02\",\"close\":110.0,\"max\":112.0,\"min\":101.0}]}";
+    var mp = PriceHistoryService.ParseMonthly(pxJson);
+    Check(mp.Count == 2 && mp[0] == new MonthPrice(2026, 9, 102, 105, 98) && mp[1] == new MonthPrice(2026, 10, 110, 112, 101), "日股價整理成月收盤（略過停牌日）",
+        string.Join(" ", mp.Select(m => $"{m.Year}/{m.Month}:{m.Close}/{m.High}/{m.Low}")));
+
     var sorted = Sorter.Sort(ms, "QEps", true);
     Check(sorted[0].Code == "1111" && sorted[^1].Code == "2222", "排序（空值排最後）", string.Join(",", sorted.Select(s => s.Code)));
     var sortedAsc = Sorter.Sort(ms, "YoY", false);
@@ -208,10 +220,22 @@ if (!offlineOnly)
 
     try
     {
-        var n2330 = await NewsService.GetAsync("2330", "台積電", ct);
-        Check(n2330.Count >= 5 && n2330.All(n => n.Link.StartsWith("http")) && n2330.Any(n => n.Title.Contains("台積")), "抓取個股新聞（台積電）", $"{n2330.Count} 則，最新：{n2330.FirstOrDefault()?.Title}（{n2330.FirstOrDefault()?.Source} {NewsService.Ago(n2330.FirstOrDefault()?.Published)}）");
-        var nKy = await NewsService.GetAsync("6669", "緯穎", ct);
+        NewsService.CacheDir = Path.Combine(Path.GetTempPath(), "tw_news_" + Guid.NewGuid().ToString("N"));
+        var r2330 = await NewsService.GetAsync("2330", "台積電", ct);
+        var n2330 = r2330.Items;
+        Check(n2330.Count >= 5 && n2330.All(n => n.Link.StartsWith("http")) && n2330.Any(n => n.Title.Contains("台積")), "抓取個股新聞（台積電）", $"{n2330.Count} 則，最新：{n2330.FirstOrDefault()?.Title}（{n2330.FirstOrDefault()?.Source} {NewsService.Ago(n2330.FirstOrDefault()?.Published)}）{(r2330.Error != null ? " " + r2330.Error : "")}");
+        var again = await NewsService.GetAsync("2330", "台積電", ct);
+        Check(again.FetchedAt == r2330.FetchedAt && again.Items.Count == n2330.Count, "新聞 10 分鐘內讀暫存");
+        Check(File.Exists(Path.Combine(NewsService.CacheDir, "news_2330.json")), "新聞暫存寫入磁碟");
+        var bing = NewsService.Parse(await new System.Net.Http.HttpClient().GetStringAsync(NewsService.BingUrl("台積電 2330"), ct));
+        Check(bing.Count >= 5 && bing.All(b => b.Link.StartsWith("http")), "備援來源 Bing 新聞", $"{bing.Count} 則，例：{bing.FirstOrDefault()?.Title}（{bing.FirstOrDefault()?.Source}）");
+        var rKy = await NewsService.GetAsync("6669", "緯穎", ct);
+        var nKy = rKy.Items;
         Check(nKy.Count >= 5 && !nKy.Any(x => x.Source.Contains("CMoney", StringComparison.OrdinalIgnoreCase)), "抓取個股新聞（緯穎，已排除 CMoney）", $"{nKy.Count} 則");
+        var phs = new PriceHistoryService(Path.Combine(Path.GetTempPath(), "tw_px_test"));
+        var px = await phs.GetMonthlyAsync("6669", 4, ct);
+        Console.WriteLine("    6669 月收盤：" + string.Join("  ", px.Skip(Math.Max(0, px.Count - 6)).Select(p => $"{p.Year}/{p.Month}:{p.Close}")));
+        Check(px.Count >= 36 && px[^1].Close > 0, "抓取個股歷史股價（月收盤）", $"{px.Count} 個月");
         var dsv = new DividendService(Path.Combine(Path.GetTempPath(), "tw_div_test"));
         var d2330 = await dsv.GetAsync("2330", ct);
         Console.WriteLine("    2330 股利：" + string.Join("  ", d2330.Select(d => $"{d.Year}:現金{d.Cash}/股票{d.Stock}")));
