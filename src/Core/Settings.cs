@@ -17,6 +17,8 @@ public class Preset
 public class AppSettings
 {
     public int HistoryMonths { get; set; } = 36;
+    public float FontSize { get; set; } = 9.5f;
+    public bool HighlightTop10 { get; set; } = true;
     public int EpsQuarters { get; set; } = 12;
     public bool DownloadPrices { get; set; } = true;
     /// <summary>EPS 成長率以歸屬母公司淨利計算（排除增資、股票股利、減資的影響）</summary>

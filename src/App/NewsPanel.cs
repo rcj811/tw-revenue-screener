@@ -12,7 +12,7 @@ namespace TwScreener.App;
 /// <summary>個股新聞清單：點標題用預設瀏覽器開啟</summary>
 public class NewsPanel : Panel
 {
-    readonly Label title = new() { Dock = DockStyle.Top, Height = 32, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(6, 0, 0, 0), BackColor = Color.FromArgb(235, 241, 250) };
+    readonly Label title = new() { Dock = DockStyle.Top, Height = (int)(32 * UiFont.Scale), TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(6, 0, 0, 0), BackColor = Color.FromArgb(235, 241, 250) };
     readonly FlowLayoutPanel list = new() { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, BackColor = Color.White, Padding = new Padding(4) };
     string code = "", name = "";
     CancellationTokenSource? cts;
@@ -84,7 +84,7 @@ public class NewsPanel : Panel
             list.Controls.Add(new Label
             {
                 Text = $"{n.Source}　{NewsService.Ago(n.Published)}", AutoSize = true, MaximumSize = new Size(w, 0),
-                ForeColor = Color.Gray, Font = new Font(Font.FontFamily, 8.5f), Margin = new Padding(2, 1, 2, 4),
+                ForeColor = Color.Gray, Font = new Font(Font.FontFamily, 8.5f * UiFont.Scale), Margin = new Padding(2, 1, 2, 4),
             });
         }
         list.ResumeLayout();

@@ -20,14 +20,14 @@ public class DetailForm : Form
     public DetailForm(StockMetrics s, bool inWatch)
     {
         Text = $"{s.Code} {s.Name}　{s.Market}／{s.Industry}";
-        Font = new Font("Microsoft JhengHei UI", 9.5f);
+        Font = new Font(UiFont.Family, UiFont.Size);
         Width = 1500; Height = 950;
         StartPosition = FormStartPosition.CenterParent;
         WindowState = FormWindowState.Maximized;
 
         var summary = new Label
         {
-            Dock = DockStyle.Top, Height = 52, Padding = new Padding(8, 6, 8, 0),
+            Dock = DockStyle.Top, Height = (int)(52 * UiFont.Scale), Padding = new Padding(8, 6, 8, 0),
             Text = $"{s.DataMonth / 100}/{s.DataMonth % 100:00} 營收 {s.Revenue / 100000m:N2} 億　年增 {F(s.YoY)}%　月增 {F(s.MoM)}%　累計年增 {F(s.CumYoY)}%　連續年增 {s.YoYPositiveStreak} 個月　創 {s.HighMonths} 個月新高\n" +
                    $"單季EPS {F(s.QEps)}（{s.EpsQuarterLabel}）{(s.ShareChange is decimal sc && Math.Abs(sc) >= 3 ? $"股本變動 {sc:+0.#;-0.#}%　" : "")}年增 {(s.QEpsYoYTurn ? "轉盈" : F(s.QEpsYoY) + "%")}　近四季EPS {F(s.Eps4Q)}　年增 {(s.Eps4QYoYTurn ? "轉盈" : F(s.Eps4QYoY) + "%")}　收盤 {F(s.Close)}　本益比 {F(s.PE)}　PEG {F(s.PEG)}　殖利率 {F(s.Yield)}%"
         };
@@ -207,23 +207,29 @@ public class GroupedBarChart : Control
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.Clear(BackColor);
-        using var titleFont = new Font(Font.FontFamily, 10f, FontStyle.Bold);
-        using var small = new Font(Font.FontFamily, 8f);
+        using var titleFont = new Font(Font.FontFamily, 10f * UiFont.Scale, FontStyle.Bold);
+        using var small = new Font(Font.FontFamily, 8f * UiFont.Scale);
         g.DrawString(Title, titleFont, Brushes.Black, 8, 4);
-        // 圖例
+        // 圖例：放在標題右邊；寬度不夠時改放到標題下一行
+        var titleSz = g.MeasureString(Title, titleFont);
+        float legendW = SeriesNames.Sum(n => g.MeasureString(n, small).Width + 22);
+        bool secondLine = 8 + titleSz.Width + 16 + legendW > Width - 10;
+        float ly = secondLine ? 6 + titleSz.Height : 6;
         float lx = Width - 10;
         for (int i = SeriesNames.Count - 1; i >= 0; i--)
         {
             var sz = g.MeasureString(SeriesNames[i], small);
             lx -= sz.Width + 22;
             using var b = new SolidBrush(i < SeriesColors.Count ? SeriesColors[i] : Color.Gray);
-            g.FillRectangle(b, lx, 8, 12, 12);
-            g.DrawString(SeriesNames[i], small, Brushes.Black, lx + 14, 6);
+            float box = 12 * UiFont.Scale;
+            g.FillRectangle(b, lx, ly + (sz.Height - box) / 2, box, box);
+            g.DrawString(SeriesNames[i], small, Brushes.Black, lx + box + 2, ly);
         }
-        if (!string.IsNullOrEmpty(Message)) g.DrawString(Message, Font, Brushes.Gray, 10, 30);
-        if (Labels.Count == 0 || Values.Count == 0) { if (string.IsNullOrEmpty(Message)) g.DrawString("無資料", Font, Brushes.Gray, 10, 30); return; }
+        float top = (secondLine ? ly + g.MeasureString("字", small).Height : titleSz.Height + 6) + 8;
+        if (!string.IsNullOrEmpty(Message)) g.DrawString(Message, Font, Brushes.Gray, 10, top);
+        if (Labels.Count == 0 || Values.Count == 0) { if (string.IsNullOrEmpty(Message)) g.DrawString("無資料", Font, Brushes.Gray, 10, top); return; }
 
-        var area = new RectangleF(50, 34, Width - 70, Height - 62);
+        var area = new RectangleF(50 * UiFont.Scale, top, Width - 50 * UiFont.Scale - 20, Height - top - 28 * UiFont.Scale);
         if (area.Width < 50 || area.Height < 40) return;
         var all = Values.SelectMany(v => v).Where(v => v != null).Select(v => v!.Value).ToList();
         double max = Math.Max(0, all.Count == 0 ? 1 : all.Max()), min = Math.Min(0, all.Count == 0 ? 0 : all.Min());
@@ -284,7 +290,7 @@ public class BarLineChart : Control
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.Clear(BackColor);
-        using var titleFont = new Font(Font.FontFamily, 10f, FontStyle.Bold);
+        using var titleFont = new Font(Font.FontFamily, 10f * UiFont.Scale, FontStyle.Bold);
         g.DrawString(Title, titleFont, Brushes.Black, 8, 4);
         if (Bars.Count == 0) { g.DrawString("無資料", Font, Brushes.Gray, 10, 30); return; }
 
@@ -296,7 +302,7 @@ public class BarLineChart : Control
         float Yb(double v) => (float)(area.Bottom - (v - bMin) / (bMax - bMin) * area.Height);
 
         using var gridPen = new Pen(Color.Gainsboro);
-        using var small = new Font(Font.FontFamily, 8f);
+        using var small = new Font(Font.FontFamily, 8f * UiFont.Scale);
         for (int i = 0; i <= 4; i++)
         {
             double v = bMin + (bMax - bMin) * i / 4;

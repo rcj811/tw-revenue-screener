@@ -46,6 +46,8 @@ public class MainForm : Form
     readonly NumericUpDown numTop = new() { Minimum = 0, Maximum = 5000, Width = 60 };
     readonly Button btnExport = new() { Text = "匯出 CSV", AutoSize = true };
     readonly Button btnHelp = new() { Text = "說明", AutoSize = true };
+    readonly NumericUpDown numFont = new() { Minimum = 8, Maximum = 20, DecimalPlaces = 1, Increment = 0.5m, Width = 55 };
+    readonly CheckBox chkTop10 = new() { Text = "前10名上色", AutoSize = true };
     readonly DataGridView grid = new();
     readonly ToolStripStatusLabel lblStatus = new() { Spring = true, TextAlign = ContentAlignment.MiddleLeft };
     readonly ToolStripProgressBar progress = new() { Width = 200, Visible = false };
@@ -62,11 +64,23 @@ public class MainForm : Form
         crit = Clone(settings.Current);
         watch = new HashSet<string>(settings.Watchlist);
         Text = "台股營收成長選股 v1.0";
-        Font = new Font("Microsoft JhengHei UI", 9.5f);
+        UiFont.Size = Math.Clamp(settings.FontSize, 8f, 20f);
+        Font = new Font(UiFont.Family, UiFont.Size);
+        boldFont = new Font(UiFont.Family, UiFont.Size, FontStyle.Bold);
         Width = 1500; Height = 900;
+        KeyPreview = true;
+        KeyDown += (_, e) =>
+        {
+            // Ctrl + / Ctrl - 調整字體
+            if (e.Control && (e.KeyCode == Keys.Oemplus || e.KeyCode == Keys.Add)) { numFont.Value = Math.Min(numFont.Maximum, numFont.Value + 0.5m); e.Handled = true; }
+            if (e.Control && (e.KeyCode == Keys.OemMinus || e.KeyCode == Keys.Subtract)) { numFont.Value = Math.Max(numFont.Minimum, numFont.Value - 0.5m); e.Handled = true; }
+        };
         WindowState = FormWindowState.Maximized;
         StartPosition = FormStartPosition.CenterScreen;
         BuildUi();
+        rowHeight = (int)Math.Ceiling(Font.GetHeight() * 1.6);
+        grid.RowTemplate.Height = rowHeight;
+        if (Math.Abs(UiFont.Size - 9.5f) > 0.01f) { float sc = UiFont.Size / 9.5f; foreach (DataGridViewColumn c in grid.Columns) if (c.Tag is int w0) c.Width = (int)(w0 * sc); }
         LoadCriteriaToUi();
         Shown += async (_, _) => { if (smoke) await RunSmokeTest(); else await StartupAsync(); };
         FormClosing += (_, _) => { cts?.Cancel(); SaveSettings(); };
@@ -85,7 +99,7 @@ public class MainForm : Form
             btnUpdate, chkForce, L("歷史月數"), numHistory, chkPrice, Sep(),
             L("篩選月份"), cboMonth, Sep(),
             L("策略"), cboPreset, btnApplyPreset, btnSavePreset, btnDelPreset, btnReset, Sep(),
-            L("排序"), cboSort, chkDesc, L("前"), numTop, L("名(0=全部)"), Sep(), btnExport, btnHelp });
+            L("排序"), cboSort, chkDesc, chkTop10, L("前"), numTop, L("名(0=全部)"), Sep(), L("字體"), numFont, Sep(), btnExport, btnHelp });
 
         var status = new StatusStrip();
         status.Items.AddRange(new ToolStripItem[] { lblStatus, progress, lblCount });
@@ -132,6 +146,10 @@ public class MainForm : Form
         numTop.ValueChanged += (_, _) => ApplyFilter();
         btnExport.Click += (_, _) => ExportCsv();
         btnHelp.Click += (_, _) => ShowHelp();
+        numFont.Value = (decimal)UiFont.Size;
+        numFont.ValueChanged += (_, _) => ApplyFontSize((float)numFont.Value);
+        chkTop10.Checked = settings.HighlightTop10;
+        chkTop10.CheckedChanged += (_, _) => { settings.HighlightTop10 = chkTop10.Checked; ApplyFilter(); };
     }
 
     record SortItem(string Key, string Header) { public override string ToString() => Header; }
@@ -268,6 +286,10 @@ public class MainForm : Form
         typeof(DataGridView).GetProperty("DoubleBuffered", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)?.SetValue(grid, true);
 
         grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "★", HeaderText = "★", Width = 28, SortMode = DataGridViewColumnSortMode.NotSortable });
+        var rankCol = new DataGridViewTextBoxColumn { Name = "Rank", HeaderText = "#", Width = 38, SortMode = DataGridViewColumnSortMode.NotSortable, ToolTipText = "依目前排序欄位的名次" };
+        rankCol.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleRight;
+        rankCol.DefaultCellStyle.ForeColor = Color.DimGray;
+        grid.Columns.Add(rankCol);
         foreach (var c in CsvExporter.Columns)
         {
             var col = new DataGridViewTextBoxColumn { Name = c.Key, HeaderText = c.Header, SortMode = DataGridViewColumnSortMode.Programmatic };
@@ -286,6 +308,8 @@ public class MainForm : Form
         }
         // 左右捲動時固定 ★、代號、名稱
         grid.Columns["★"]!.Frozen = true;
+        grid.Columns["Rank"]!.Frozen = true;
+        foreach (DataGridViewColumn c in grid.Columns) c.Tag = c.Width; // 原始寬度，字體縮放時依比例調整
         grid.Columns["Code"]!.Frozen = true;
         grid.Columns["Name"]!.Frozen = true;
         grid.Columns["Name"]!.DividerWidth = 2;
@@ -485,6 +509,37 @@ public class MainForm : Form
             SetStatus($"⚠ 條件需要 {needMonths} 個月資料，目前只有 {loadedMonths} 個月，請加大「歷史月數」後按「更新資料」");
     }
 
+    /// <summary>前 10 名底色：1 金、2 銀、3 銅，4~10 淡黃</summary>
+    static readonly Color[] TopColors =
+    {
+        Color.FromArgb(255, 213, 79), Color.FromArgb(207, 216, 220), Color.FromArgb(240, 190, 140),
+        Color.FromArgb(255, 243, 205), Color.FromArgb(255, 243, 205), Color.FromArgb(255, 243, 205), Color.FromArgb(255, 243, 205),
+        Color.FromArgb(255, 243, 205), Color.FromArgb(255, 243, 205), Color.FromArgb(255, 243, 205),
+    };
+    public int TopColoredRows { get; private set; }
+    int rowHeight = 24;
+    Font boldFont = new(UiFont.Family, UiFont.Size, FontStyle.Bold);
+
+    /// <summary>調整整個程式的字體大小（含表格列高、欄寬、條件面板粗體標題）</summary>
+    void ApplyFontSize(float size)
+    {
+        UiFont.Size = size;
+        settings.FontSize = size;
+        SuspendLayout();
+        Font = new Font(UiFont.Family, size);
+        boldFont = new Font(UiFont.Family, size, FontStyle.Bold);
+        foreach (Control c in critPanel.Controls)
+            if (c is Label l && l.Font.Bold) l.Font = new Font(UiFont.Family, size, FontStyle.Bold);
+        float scale = size / 9.5f;
+        foreach (DataGridViewColumn c in grid.Columns)
+            if (c.Tag is int w0) c.Width = (int)(w0 * scale);
+        rowHeight = (int)Math.Ceiling(Font.GetHeight() * 1.6);
+        grid.RowTemplate.Height = rowHeight;
+        ResumeLayout();
+        ApplyFilter();
+        SaveSettings();
+    }
+
     void FillGrid(string sortKey)
     {
         grid.SuspendLayout();
@@ -496,9 +551,25 @@ public class MainForm : Form
             var r = new DataGridViewRow();
             r.CreateCells(grid);
             r.Cells[0].Value = watch.Contains(m.Code) ? "★" : "";
-            for (int i = 0; i < cols.Count; i++) r.Cells[i + 1].Value = cols[i].Format(m);
+            r.Cells[1].Value = rows.Count + 1;
+            for (int i = 0; i < cols.Count; i++) r.Cells[i + 2].Value = cols[i].Format(m);
             r.Tag = m;
+            r.Height = rowHeight;
             rows.Add(r);
+        }
+        // 依目前排序欄位的前 10 名上色（空值不算名次）
+        TopColoredRows = 0;
+        if (chkTop10.Checked)
+        {
+            var prop = typeof(StockMetrics).GetProperty(sortKey);
+            int sortCol = grid.Columns[sortKey]?.Index ?? -1;
+            for (int i = 0; i < rows.Count && i < TopColors.Length; i++)
+            {
+                if (prop != null && prop.GetValue(shown[i]) == null) break;
+                rows[i].DefaultCellStyle.BackColor = TopColors[i];
+                if (sortCol >= 0) rows[i].Cells[sortCol].Style.Font = boldFont;
+                TopColoredRows++;
+            }
         }
         grid.Rows.AddRange(rows.ToArray());
         foreach (DataGridViewColumn c in grid.Columns)
@@ -578,7 +649,9 @@ public class MainForm : Form
             "3. 點欄位標題可排序（再點一次反向），或用上方「排序」與「前 N 名」。\n" +
             "4. 「篩選月份」可選過去月份，回頭看當時符合條件的股票。\n" +
             "5. 雙擊股票看營收/EPS 走勢圖；右鍵可加入自選股、開啟 Goodinfo。\n" +
-            "6. 條件組合可「另存策略」，下次直接套用。\n\n" +
+            "6. 條件組合可「另存策略」，下次直接套用。\n" +
+            "7. 排序後前 10 名會上色（1 金、2 銀、3 銅、4~10 淡黃），「#」欄為名次。\n" +
+            "8. 「字體」可調整大小，也可按 Ctrl + / Ctrl -。\n\n" +
             "名詞：\n" +
             "‧年增率 = 與去年同月比較；月增率 = 與上月比較\n" +
             "‧創 N 個月新高 = 當月營收是近 N 個月最高\n" +
@@ -599,6 +672,8 @@ public class MainForm : Form
             settings.DownloadPrices = chkPrice.Checked;
             settings.SortColumn = (cboSort.SelectedItem as SortItem)?.Key ?? "YoY";
             settings.SortDescending = chkDesc.Checked;
+            settings.FontSize = UiFont.Size;
+            settings.HighlightTop10 = chkTop10.Checked;
             settings.Save();
         }
         catch (Exception ex) { Log("設定存檔失敗：" + ex.Message); }
@@ -665,6 +740,28 @@ public class MainForm : Form
             chkDesc.Checked = false;
             var y = grid.Rows.Cast<DataGridViewRow>().Select(r => (r.Tag as StockMetrics)!.QEps).Where(v => v != null).ToList();
             Check(y.Zip(y.Skip(1)).All(p => p.First <= p.Second), "反向排序");
+
+            // 前 10 名上色、名次欄
+            Check(TopColoredRows == Math.Min(10, grid.Rows.Cast<DataGridViewRow>().Count(r => (r.Tag as StockMetrics)!.QEps != null))
+                  && grid.Rows[0].DefaultCellStyle.BackColor == TopColors[0] && grid.Rows[1].DefaultCellStyle.BackColor == TopColors[1]
+                  && (grid.Rows.Count <= 10 || grid.Rows[10].DefaultCellStyle.BackColor.IsEmpty)
+                  && Equals(grid.Rows[0].Cells["Rank"].Value, 1), $"排序後前 10 名上色（{TopColoredRows} 列）");
+            Shot(this, "06_top10");
+            chkTop10.Checked = false;
+            Check(TopColoredRows == 0 && grid.Rows[0].DefaultCellStyle.BackColor.IsEmpty, "關閉前 10 名上色");
+            chkTop10.Checked = true;
+
+            // 字體調整
+            int h0 = grid.Rows[0].Height, w0 = grid.Columns["Name"]!.Width;
+            numFont.Value = 13;
+            Check(Math.Abs(Font.Size - 13f) < 0.01 && grid.Rows[0].Height > h0 && grid.Columns["Name"]!.Width > w0 && settings.FontSize == 13f,
+                $"字體放大到 13（列高 {h0}→{grid.Rows[0].Height}、欄寬 {w0}→{grid.Columns["Name"]!.Width}）");
+            Shot(this, "07_font13");
+            var dfBig = new DetailForm(shown[0], false);
+            Check(Math.Abs(dfBig.Font.Size - 13f) < 0.01, "明細視窗跟著放大字體");
+            dfBig.Dispose();
+            numFont.Value = 9.5m;
+            Check(Math.Abs(Font.Size - 9.5f) < 0.01 && grid.Rows[0].Height == h0, "字體還原");
 
             numTop.Value = 10;
             Check(grid.Rows.Count <= 10, "只顯示前 10 名");
