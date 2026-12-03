@@ -135,11 +135,13 @@ Console.WriteLine("== 1. 計算邏輯（假資料）==");
     Check(pe.CumEps == 94.04m && pe.CumNetIncome == 52447797m, "解析 EPS 與歸屬母公司淨利", $"{pe.CumEps} / {pe.CumNetIncome}");
 
     var rss = "<?xml version=\"1.0\"?><rss><channel><item><title>緯穎Q3獲利創高 - 經濟日報</title><link>https://news.google.com/rss/articles/abc</link>" +
-              "<pubDate>Wed, 03 Dec 2026 01:30:00 GMT</pubDate><source url=\"https://money.udn.com\">經濟日報</source></item>" +
+              "<pubDate>Thu, 03 Dec 2026 01:30:00 GMT</pubDate><source url=\"https://money.udn.com\">經濟日報</source></item>" +
               "<item><title>無連結</title><link></link></item></channel></rss>";
     var news = NewsService.Parse(rss);
     Check(news.Count == 1 && news[0].Title == "緯穎Q3獲利創高" && news[0].Source == "經濟日報" && news[0].Published?.ToUniversalTime() == new DateTime(2026, 12, 3, 1, 30, 0, DateTimeKind.Utc),
         "解析新聞 RSS（標題去來源、時間）", news.Count > 0 ? $"{news[0].Title} / {news[0].Source} / {news[0].Published}" : "");
+    Check(NewsService.ParseDate("Wed, 03 Dec 2026 01:30:00 GMT")?.ToUniversalTime() == new DateTime(2026, 12, 3, 1, 30, 0, DateTimeKind.Utc)
+          && NewsService.ParseDate("Tue, 2 Dec 2026 23:05:00 +0800")?.ToUniversalTime() == new DateTime(2026, 12, 2, 15, 5, 0, DateTimeKind.Utc), "新聞時間格式容錯");
 
     var sorted = Sorter.Sort(ms, "QEps", true);
     Check(sorted[0].Code == "1111" && sorted[^1].Code == "2222", "排序（空值排最後）", string.Join(",", sorted.Select(s => s.Code)));

@@ -61,13 +61,29 @@ public static class NewsService
             var title = (string?)it.Element("title") ?? "";
             var link = (string?)it.Element("link") ?? "";
             var source = (string?)it.Element("source") ?? "";
-            DateTime? pub = DateTimeOffset.TryParse((string?)it.Element("pubDate"), System.Globalization.CultureInfo.InvariantCulture,
-                System.Globalization.DateTimeStyles.AllowWhiteSpaces, out var d) ? d.LocalDateTime : null;
+            DateTime? pub = ParseDate((string?)it.Element("pubDate"));
             // Google 標題格式「標題 - 來源」，去掉重複的來源
             if (source.Length > 0 && title.EndsWith(" - " + source)) title = title[..^(source.Length + 3)];
             if (title.Length > 0 && link.StartsWith("http")) list.Add(new NewsItem(title.Trim(), link, source, pub));
         }
         return list;
+    }
+
+    /// <summary>解析 RSS 時間（RFC 1123），忽略星期幾以免來源資料不一致而解析失敗</summary>
+    public static DateTime? ParseDate(string? s)
+    {
+        if (string.IsNullOrWhiteSpace(s)) return null;
+        s = s.Trim();
+        int comma = s.IndexOf(',');
+        if (comma >= 0 && comma <= 4) s = s[(comma + 1)..].Trim();
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        var st = System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AllowWhiteSpaces;
+        s = s.Replace(" GMT", " +0000").Replace(" UTC", " +0000");
+        if (DateTimeOffset.TryParseExact(s, new[] { "d MMM yyyy HH:mm:ss zzz", "d MMM yyyy HH:mm:ss zzzz", "d MMM yyyy HH:mm zzz" }, inv, st, out var d))
+            return d.LocalDateTime;
+        s = s.Replace(" +0000", "");
+        if (DateTimeOffset.TryParse(s, inv, st, out d)) return d.LocalDateTime;
+        return null;
     }
 
     public static string Ago(DateTime? t)
