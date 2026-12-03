@@ -343,7 +343,10 @@ public class MainForm : Form
             e.CellStyle!.ForeColor = v > 0 ? Color.Firebrick : v < 0 ? Color.ForestGreen : Color.Black; // 台股：紅漲綠跌
     }
 
-    StockMetrics? Selected() => grid.CurrentRow?.Tag as StockMetrics;
+    StockMetrics? Selected() =>
+        grid.CurrentRow?.Tag as StockMetrics
+        ?? (grid.SelectedRows.Count > 0 ? grid.SelectedRows[0].Tag as StockMetrics : null)
+        ?? (grid.Rows.Count > 0 ? grid.Rows[0].Tag as StockMetrics : null);
 
     void ToggleWatch(bool add)
     {
@@ -394,7 +397,13 @@ public class MainForm : Form
     async Task LoadNewsAsync(bool force = false)
     {
         var s = Selected();
-        if (s == null || (!force && s.Code == newsCode)) return;
+        if (s == null)
+        {
+            newsCts?.Cancel(); newsCode = null;
+            lblNewsTitle.Text = "個股新聞（點選左側股票）"; newsList.Controls.Clear(); NewsCount = 0;
+            return;
+        }
+        if (!force && s.Code == newsCode) return;
         newsCode = s.Code;
         newsCts?.Cancel();
         newsCts = new CancellationTokenSource();
@@ -586,6 +595,8 @@ public class MainForm : Form
             rows.Add(r);
         }
         grid.Rows.AddRange(rows.ToArray());
+        // 結果清單換了，右側新聞跟著目前選取（或第一檔）更新
+        newsTimer.Stop(); newsTimer.Start();
         foreach (DataGridViewColumn c in grid.Columns)
             c.HeaderCell.SortGlyphDirection = c.Name == sortKey ? (chkDesc.Checked ? SortOrder.Descending : SortOrder.Ascending) : SortOrder.None;
         grid.ResumeLayout();
