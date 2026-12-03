@@ -26,7 +26,7 @@ public class DetailForm : Form
         {
             Dock = DockStyle.Top, Height = 52, Padding = new Padding(8, 6, 8, 0),
             Text = $"{s.DataMonth / 100}/{s.DataMonth % 100:00} 營收 {s.Revenue / 100000m:N2} 億　年增 {F(s.YoY)}%　月增 {F(s.MoM)}%　累計年增 {F(s.CumYoY)}%　連續年增 {s.YoYPositiveStreak} 個月　創 {s.HighMonths} 個月新高\n" +
-                   $"單季EPS {F(s.QEps)}（{s.EpsQuarterLabel}）年增 {(s.QEpsYoYTurn ? "轉盈" : F(s.QEpsYoY) + "%")}　近四季EPS {F(s.Eps4Q)}　年增 {(s.Eps4QYoYTurn ? "轉盈" : F(s.Eps4QYoY) + "%")}　收盤 {F(s.Close)}　本益比 {F(s.PE)}　PEG {F(s.PEG)}　殖利率 {F(s.Yield)}%"
+                   $"單季EPS {F(s.QEps)}（{s.EpsQuarterLabel}）{(s.ShareChange is decimal sc && Math.Abs(sc) >= 3 ? $"股本變動 {sc:+0.#;-0.#}%　" : "")}年增 {(s.QEpsYoYTurn ? "轉盈" : F(s.QEpsYoY) + "%")}　近四季EPS {F(s.Eps4Q)}　年增 {(s.Eps4QYoYTurn ? "轉盈" : F(s.Eps4QYoY) + "%")}　收盤 {F(s.Close)}　本益比 {F(s.PE)}　PEG {F(s.PEG)}　殖利率 {F(s.Yield)}%"
         };
         var chkWatch = new CheckBox { Text = "★ 自選股", Checked = inWatch, AutoSize = true, Dock = DockStyle.Right };
         chkWatch.CheckedChanged += (_, _) => WatchChanged?.Invoke(s.Code, chkWatch.Checked);
@@ -57,13 +57,16 @@ public class DetailForm : Form
         RevenueRows = revGrid.Rows.Count;
 
         var epsGrid = MakeGrid();
-        epsGrid.Columns.Add("q", "季別"); epsGrid.Columns.Add("eps", "單季EPS"); epsGrid.Columns.Add("yoy", "年增%"); epsGrid.Columns.Add("qoq", "季增%");
-        var dict = s.QuarterEpsHistory.ToDictionary(e => e.Year * 4 + e.Quarter - 1, e => e.Eps);
+        epsGrid.Columns.Add("q", "季別"); epsGrid.Columns.Add("eps", "單季EPS"); epsGrid.Columns.Add("ni", "淨利(百萬)");
+        epsGrid.Columns.Add("yoy", s.GrowthByNetIncome ? "淨利年增%" : "EPS年增%"); epsGrid.Columns.Add("qoq", s.GrowthByNetIncome ? "淨利季增%" : "EPS季增%");
+        var basis = s.QuarterEpsHistory.ToDictionary(e => e.Year * 4 + e.Quarter - 1,
+            e => s.GrowthByNetIncome && e.NetIncome is decimal ni ? ni : e.Eps);
         foreach (var e in s.QuarterEpsHistory.AsEnumerable().Reverse())
         {
             int k = e.Year * 4 + e.Quarter - 1;
-            string G(int pk) => dict.TryGetValue(pk, out var p) ? (p > 0 ? F(Math.Round((e.Eps - p) / p * 100, 2)) : (e.Eps > 0 ? "轉盈" : "")) : "";
-            epsGrid.Rows.Add($"{e.Year}Q{e.Quarter}", e.Eps.ToString("0.00"), G(k - 4), G(k - 1));
+            decimal cur = basis[k];
+            string G(int pk) => basis.TryGetValue(pk, out var p) ? (p > 0 ? F(Math.Round((cur - p) / p * 100, 2)) : (cur > 0 ? "轉盈" : "")) : "";
+            epsGrid.Rows.Add($"{e.Year}Q{e.Quarter}", e.Eps.ToString("0.00"), e.NetIncome is decimal n ? (n / 1000m).ToString("N0") : "", G(k - 4), G(k - 1));
         }
         EpsRows = epsGrid.Rows.Count;
 
@@ -93,7 +96,7 @@ public class DetailForm : Form
         };
         g.CellFormatting += (_, e) =>
         {
-            if (e.ColumnIndex < 2 || e.Value is not string sv) return;
+            if (e.ColumnIndex < 2 || e.Value is not string sv || g.Columns[e.ColumnIndex].HeaderText.Contains("百萬")) return;
             if (sv == "轉盈") e.CellStyle!.ForeColor = Color.Firebrick;
             else if (decimal.TryParse(sv, out var v)) e.CellStyle!.ForeColor = v > 0 ? Color.Firebrick : v < 0 ? Color.ForestGreen : Color.Black;
         };

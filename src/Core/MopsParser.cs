@@ -79,7 +79,7 @@ public static class MopsParser
         var tables = html.Split(new[] { "<table" }, StringSplitOptions.None);
         foreach (var t in tables)
         {
-            int epsIdx = -1;
+            int epsIdx = -1, niIdx = -1;
             foreach (Match m in RowOrIndustry.Matches(t))
             {
                 if (!m.Groups[2].Success) continue;
@@ -88,6 +88,8 @@ public static class MopsParser
                 {
                     int i = cells.FindIndex(c => c.Contains("每股盈餘"));
                     if (i >= 0) epsIdx = i;
+                    int n = cells.FindIndex(c => c.StartsWith("淨利") && c.Contains("歸屬於母公司業主"));
+                    if (n >= 0) niIdx = n;
                     continue;
                 }
                 if (epsIdx < 0 || cells.Count <= epsIdx) continue;
@@ -95,7 +97,8 @@ public static class MopsParser
                 if (!CodeRe.IsMatch(code) || !seen.Add(code)) continue;
                 var eps = Num(cells[epsIdx]);
                 if (eps == null) continue;
-                result.Add(new QuarterEps { Code = code, Name = cells[1].Trim(), Market = market, Year = year, Quarter = quarter, CumEps = eps.Value });
+                result.Add(new QuarterEps { Code = code, Name = cells[1].Trim(), Market = market, Year = year, Quarter = quarter, CumEps = eps.Value,
+                    CumNetIncome = niIdx >= 0 && cells.Count > niIdx ? Num(cells[niIdx]) : null });
             }
         }
         return result;

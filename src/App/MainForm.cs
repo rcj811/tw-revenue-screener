@@ -23,7 +23,7 @@ public class MainForm : Form
     readonly DataService ds = new();
     LoadedData? data;
     Dictionary<string, List<MonthlyRevenue>> revByCode = new();
-    Dictionary<string, Dictionary<(int Y, int Q), decimal>> epsByCode = new();
+    Dictionary<string, Dictionary<(int Y, int Q), EpsPoint>> epsByCode = new();
     List<StockMetrics> allMetrics = new();
     List<StockMetrics> shown = new();
     HashSet<string> watch;
@@ -215,6 +215,9 @@ public class MainForm : Form
         Row("單季 EPS 連續", () => crit.UseEpsStreak, v => crit.UseEpsStreak = v, N("", "季年增", 1, 20, 0, () => crit.EpsStreakQuarters, v => crit.EpsStreakQuarters = (int)v));
         Row("年度 EPS 成長率 ≥", () => crit.UseYearEpsGrowth, v => crit.UseYearEpsGrowth = v, N("", "%", -1000, 100000, 1, () => crit.YearEpsGrowthMin, v => crit.YearEpsGrowthMin = v));
         critPanel.Controls.Add(chkTurn);
+        var chkNI = new CheckBox { Text = "EPS 成長率以稅後淨利計算（排除增資、股票股利、減資造成的失真）", AutoSize = true, MaximumSize = new Size(400, 0), Checked = settings.GrowthByNetIncome };
+        chkNI.CheckedChanged += (_, _) => { settings.GrowthByNetIncome = chkNI.Checked; SaveSettings(); RecomputeMetrics(); };
+        critPanel.Controls.Add(chkNI);
 
         Header("■ 股價／評價（需勾選「含股價/本益比」）");
         Row("本益比 ≤", () => crit.UsePeMax, v => crit.UsePeMax = v, N("", "倍", 0, 1000, 1, () => crit.PeMax, v => crit.PeMax = v));
@@ -266,11 +269,24 @@ public class MainForm : Form
         foreach (var c in CsvExporter.Columns)
         {
             var col = new DataGridViewTextBoxColumn { Name = c.Key, HeaderText = c.Header, SortMode = DataGridViewColumnSortMode.Programmatic };
+            col.ToolTipText = c.Key switch
+            {
+                "QEps" => "單季 EPS：單季歸屬母公司淨利 ÷ 本季股數（已排除年度中股本變動造成的失真）",
+                "QEpsYoY" or "QEpsQoQ" or "Eps4QYoY" or "YearEpsGrowth" => "預設以歸屬母公司淨利計算成長率，不受增資、股票股利、減資影響（左側可切換）",
+                "Eps4Q" => "近四季淨利 ÷ 最新股數",
+                "ShareChange" => "本季股數與去年同季相比的變動（盈餘轉增資、現金增資、分割為正；減資為負）",
+                _ => ""
+            };
             bool text = c.Key is "Code" or "Name" or "Market" or "Industry" or "EpsQuarterLabel" or "DataMonth" or "YearEps";
             col.DefaultCellStyle.Alignment = text ? DataGridViewContentAlignment.MiddleLeft : DataGridViewContentAlignment.MiddleRight;
             col.Width = c.Key switch { "Name" => 80, "Industry" => 100, "Code" => 55, "Market" => 45, _ => 78 };
             grid.Columns.Add(col);
         }
+        // 左右捲動時固定 ★、代號、名稱
+        grid.Columns["★"]!.Frozen = true;
+        grid.Columns["Code"]!.Frozen = true;
+        grid.Columns["Name"]!.Frozen = true;
+        grid.Columns["Name"]!.DividerWidth = 2;
         grid.ColumnHeaderMouseClick += (_, e) =>
         {
             var key = grid.Columns[e.ColumnIndex].Name;
@@ -304,7 +320,7 @@ public class MainForm : Form
         };
     }
 
-    static readonly HashSet<string> ColoredCols = new() { "MoM", "YoY", "CumYoY", "Avg3YoY", "Ttm12YoY", "QEpsYoY", "QEpsQoQ", "Eps4QYoY", "YearEpsGrowth" };
+    static readonly HashSet<string> ColoredCols = new() { "ShareChange", "MoM", "YoY", "CumYoY", "Avg3YoY", "Ttm12YoY", "QEpsYoY", "QEpsQoQ", "Eps4QYoY", "YearEpsGrowth" };
 
     void GridCellFormatting(object? sender, DataGridViewCellFormattingEventArgs e)
     {
@@ -435,7 +451,7 @@ public class MainForm : Form
     void RecomputeMetrics()
     {
         if (data == null || cboMonth.SelectedItem is not MonthItem mi) return;
-        allMetrics = Screener.Compute(revByCode, epsByCode, mi.Key, data.Prices);
+        allMetrics = Screener.Compute(revByCode, epsByCode, mi.Key, data.Prices, settings.GrowthByNetIncome);
         ApplyFilter();
     }
 

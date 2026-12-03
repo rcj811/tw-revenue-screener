@@ -34,7 +34,18 @@ public class QuarterEps
     public int Year { get; set; }   // 西元年
     public int Quarter { get; set; }
     public decimal CumEps { get; set; }
+    /// <summary>累計「淨利（損）歸屬於母公司業主」（千元），用來排除股本變動對 EPS 的影響</summary>
+    public decimal? CumNetIncome { get; set; }
 }
+
+/// <summary>某季累計 EPS 與累計歸屬母公司淨利</summary>
+public readonly record struct EpsPoint(decimal Eps, decimal? NI)
+{
+    public static implicit operator EpsPoint(decimal eps) => new(eps, null);
+}
+
+/// <summary>明細用：單季 EPS 與單季淨利</summary>
+public record QuarterPoint(int Year, int Quarter, decimal Eps, decimal? NetIncome);
 
 /// <summary>篩選結果的一列</summary>
 public class StockMetrics
@@ -80,9 +91,13 @@ public class StockMetrics
     public bool Eps4QYoYTurn { get; set; }
     public bool YearEpsTurn { get; set; }
 
+    public decimal? QNetIncome { get; set; }          // 最新單季歸屬母公司淨利（千元）
+    public decimal? ShareChange { get; set; }         // 股本變動%（以淨利/EPS 推算的股數，與去年同季比）
+    public bool GrowthByNetIncome { get; set; }       // 成長率是否以淨利計算
+
     // 給明細視窗用
     public List<MonthlyRevenue> RevenueHistory { get; set; } = new();
-    public List<(int Year, int Quarter, decimal Eps)> QuarterEpsHistory { get; set; } = new();
+    public List<QuarterPoint> QuarterEpsHistory { get; set; } = new();
 }
 
 public class ScreenCriteria

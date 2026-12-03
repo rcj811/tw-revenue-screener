@@ -45,7 +45,7 @@ Console.WriteLine("== 1. 計算邏輯（假資料）==");
             Revenue = i == 23 ? 900 : 300, YoY = i == 23 ? 25 : i >= 21 ? 15 : -5, MoM = i == 23 ? 200 : 0 });
 
     var revs = new Dictionary<string, List<MonthlyRevenue>> { ["1111"] = a, ["2222"] = b, ["3333"] = c };
-    var eps = new Dictionary<string, Dictionary<(int Y, int Q), decimal>>
+    var eps = new Dictionary<string, Dictionary<(int Y, int Q), EpsPoint>>
     {
         // 甲：2024 單季 1,1,1,1 ；2025 單季 1.5,1.5,1.5,1.5；2026 單季 2,2,2（累計值）
         ["1111"] = new() { [(2024, 1)] = 1, [(2024, 2)] = 2, [(2024, 3)] = 3, [(2024, 4)] = 4,
@@ -105,6 +105,32 @@ Console.WriteLine("== 1. 計算邏輯（假資料）==");
     Check(M(A, x => x.CodeOrNameKeyword = "甲") && M(A, x => x.CodeOrNameKeyword = "111"), "條件：代號/名稱搜尋");
     Check(Screener.Match(A, new ScreenCriteria { UseYoY = false, UseStreak = false, WatchlistOnly = true }, new HashSet<string> { "1111" })
           && !Screener.Match(B, new ScreenCriteria { UseYoY = false, UseStreak = false, WatchlistOnly = true }, new HashSet<string> { "1111" }), "條件：只看自選股");
+
+    // 股本變動：丁公司 2026Q3 辦理 1 股變 2 股（股票股利/分割），Q3 累計 EPS 以新股數追溯
+    // 2025：每季淨利 200（千元），股數 100 → 累計 EPS 2,4,6,8
+    // 2026：Q1、Q2 淨利 200；Q3 淨利 320，股數變 200 → Q3 累計 EPS = 720/200 = 3.6
+    var epsD = new Dictionary<string, Dictionary<(int Y, int Q), EpsPoint>>
+    {
+        ["4444"] = new() {
+            [(2025, 1)] = new(2, 200), [(2025, 2)] = new(4, 400), [(2025, 3)] = new(6, 600), [(2025, 4)] = new(8, 800),
+            [(2026, 1)] = new(2, 200), [(2026, 2)] = new(4, 400), [(2026, 3)] = new(3.6m, 720) },
+    };
+    var revD = new Dictionary<string, List<MonthlyRevenue>> { ["4444"] = a.Select(r => new MonthlyRevenue { Code = "4444", Name = "丁公司", Market = "上市", Year = r.Year, Month = r.Month, Revenue = r.Revenue, LastYearRevenue = r.LastYearRevenue }).ToList() };
+    var D1 = Screener.Compute(revD, epsD, 202610, null, true).Single();
+    Check(D1.QEps == 1.6m, "股本變動：單季 EPS 用淨利÷新股數（舊算法會得到 -0.4）", $"{D1.QEps}");
+    Check(D1.QEpsYoY == 60m && D1.QNetIncome == 320m, "股本變動：單季成長率以淨利計算 (320 vs 200)", $"{D1.QEpsYoY}");
+    Check(D1.ShareChange == 100m, "股本變動%（100 → 200 千股）", $"{D1.ShareChange}");
+    Check(D1.Eps4Q == 4.6m, "近四季 EPS = 近四季淨利 920 ÷ 最新股數 200", $"{D1.Eps4Q}");
+    Check(D1.QEpsQoQ == 60m, "單季淨利季增 (320 vs 200)", $"{D1.QEpsQoQ}");
+    Check(D1.YearEpsGrowth == null && D1.LastFullYear == 2025, "只有一個完整年度時年度成長為空");
+    var D2 = Screener.Compute(revD, epsD, 202610, null, false).Single();
+    Check(D2.QEpsYoY == -20m, "關閉淨利模式時以 EPS 計算 (1.6 vs 2.0)", $"{D2.QEpsYoY}");
+
+    // 解析：EPS 與歸屬母公司淨利欄位
+    var html = "<table class='hasBorder'><tr class='tblHead'><th>公司代號</th><th>公司名稱</th><th>營業收入</th><th>淨利（淨損）歸屬於母公司業主</th><th>綜合損益總額歸屬於母公司業主</th><th>基本每股盈餘（元）</th></tr>" +
+               "<tr class='even'><td>6669</td><td>緯穎</td><td>989,278,016</td><td>52,447,797</td><td>53,320,202</td><td>94.04</td></tr></table>";
+    var pe = MopsParser.ParseEps(html, 2026, 3, "上市").Single();
+    Check(pe.CumEps == 94.04m && pe.CumNetIncome == 52447797m, "解析 EPS 與歸屬母公司淨利", $"{pe.CumEps} / {pe.CumNetIncome}");
 
     var sorted = Sorter.Sort(ms, "QEps", true);
     Check(sorted[0].Code == "1111" && sorted[^1].Code == "2222", "排序（空值排最後）", string.Join(",", sorted.Select(s => s.Code)));
@@ -205,6 +231,13 @@ if (!offlineOnly)
         if (t != null)
             Console.WriteLine($"    2330: 年增 {t.YoY}% 月增 {t.MoM}% 連續年增 {t.YoYPositiveStreak} 月 創{t.HighMonths}月新高 單季EPS {t.QEps}({t.EpsQuarterLabel}) 年增 {t.QEpsYoY}% 近四季EPS {t.Eps4Q} PE {t.PE} PEG {t.PEG}");
         Check(t != null && t.QEps > 0 && t.Eps4Q > 0, "台積電單季/近四季 EPS 已計算");
+        Check(data.Eps.Count(e => e.CumNetIncome != null) > data.Eps.Count * 9 / 10, "EPS 資料含歸屬母公司淨利", $"{data.Eps.Count(e => e.CumNetIncome != null)}/{data.Eps.Count}");
+        var w = all.FirstOrDefault(x => x.Code == "6669");
+        if (w != null) Console.WriteLine($"    6669: 單季EPS {w.QEps}({w.EpsQuarterLabel}) 股本變動 {w.ShareChange}% 單季淨利年增 {w.QEpsYoY}% 近四季EPS {w.Eps4Q} 年增 {w.Eps4QYoY}%");
+        Check(w != null && w.QEps > 0, "6669 緯穎單季 EPS 不再出現負值");
+        int bigNeg = all.Count(x => x.QEps < 0 && x.QNetIncome > 0);
+        Check(bigNeg < 5, "單季 EPS 與單季淨利正負一致", $"不一致 {bigNeg} 家");
+        Console.WriteLine($"    股本變動 ≥ 10% 的公司：{all.Count(x => x.ShareChange >= 10)} 家，例：{string.Join("、", all.Where(x => x.ShareChange >= 10).OrderByDescending(x => x.ShareChange).Take(5).Select(x => $"{x.Code}{x.Name}({x.ShareChange}%)"))}");
         Check(all.Count(x => x.Eps4Q != null) > 1200, "近四季 EPS 可計算的家數", $"{all.Count(x => x.Eps4Q != null)}");
         Check(all.Count(x => x.Eps4QYoY != null || x.Eps4QYoYTurn) > 1200, "近四季 EPS 年增可計算的家數", $"{all.Count(x => x.Eps4QYoY != null || x.Eps4QYoYTurn)}");
         Check(all.Count(x => x.PEG != null) > 300, "PEG 可計算的家數", $"{all.Count(x => x.PEG != null)}");

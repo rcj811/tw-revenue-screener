@@ -19,6 +19,8 @@ public class AppSettings
     public int HistoryMonths { get; set; } = 36;
     public int EpsQuarters { get; set; } = 12;
     public bool DownloadPrices { get; set; } = true;
+    /// <summary>EPS 成長率以歸屬母公司淨利計算（排除增資、股票股利、減資的影響）</summary>
+    public bool GrowthByNetIncome { get; set; } = true;
     public ScreenCriteria Current { get; set; } = new();
     public List<Preset> Presets { get; set; } = new();
     public List<string> Watchlist { get; set; } = new();
@@ -111,6 +113,7 @@ public static class CsvExporter
         new("QEpsQoQ", "單季EPS季增%", r => r.QEpsQoQTurn ? "轉盈" : D(r.QEpsQoQ)),
         new("Eps4Q", "近四季EPS", r => D(r.Eps4Q)),
         new("Eps4QYoY", "近四季EPS年增%", r => r.Eps4QYoYTurn ? "轉盈" : D(r.Eps4QYoY)),
+        new("ShareChange", "股本變動%", r => D(r.ShareChange, "0.0")),
         new("EpsYoYStreak", "EPS連續年增季數", r => r.EpsYoYStreak.ToString()),
         new("YearEps", "年度EPS", r => r.LastFullYear == null ? "" : $"{D(r.YearEps)}({r.LastFullYear})"),
         new("YearEpsGrowth", "年度EPS成長%", r => r.YearEpsTurn ? "轉盈" : D(r.YearEpsGrowth)),

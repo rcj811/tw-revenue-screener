@@ -166,7 +166,7 @@ public class DataService
 
     // ---------------- EPS ----------------
 
-    string EpsFile(int y, int q) => Path.Combine(CacheDir, $"eps_{y}Q{q}.json");
+    string EpsFile(int y, int q) => Path.Combine(CacheDir, $"eps2_{y}Q{q}.json"); // v2：加入歸屬母公司淨利
 
     public async Task<List<QuarterEps>?> GetEpsQuarterAsync(int year, int quarter, bool forceRefresh, CancellationToken ct) =>
         (await FetchEpsQuarterAsync(year, quarter, forceRefresh, ct)).Data;
@@ -498,11 +498,11 @@ public class LoadedData
     public Dictionary<string, List<MonthlyRevenue>> RevenueByCode() =>
         Revenues.GroupBy(r => r.Code).ToDictionary(g => g.Key, g => g.GroupBy(r => r.Key).Select(x => x.First()).OrderBy(r => r.Key).ToList());
 
-    public Dictionary<string, Dictionary<(int Y, int Q), decimal>> EpsByCode() =>
+    public Dictionary<string, Dictionary<(int Y, int Q), EpsPoint>> EpsByCode() =>
         Eps.GroupBy(e => e.Code).ToDictionary(g => g.Key, g =>
         {
-            var d = new Dictionary<(int, int), decimal>();
-            foreach (var e in g) d[(e.Year, e.Quarter)] = e.CumEps;
+            var d = new Dictionary<(int, int), EpsPoint>();
+            foreach (var e in g) d[(e.Year, e.Quarter)] = new EpsPoint(e.CumEps, e.CumNetIncome);
             return d;
         });
 

@@ -14,9 +14,10 @@ public static class Screener
     /// <summary>計算所有股票在 targetKey(yyyyMM) 的各項指標</summary>
     public static List<StockMetrics> Compute(
         IReadOnlyDictionary<string, List<MonthlyRevenue>> revByCode,
-        IReadOnlyDictionary<string, Dictionary<(int Y, int Q), decimal>> cumEpsByCode,
+        IReadOnlyDictionary<string, Dictionary<(int Y, int Q), EpsPoint>> cumEpsByCode,
         int targetKey,
-        IReadOnlyDictionary<string, PriceInfo>? prices = null)
+        IReadOnlyDictionary<string, PriceInfo>? prices = null,
+        bool growthByNetIncome = true)
     {
         var list = new List<StockMetrics>();
         foreach (var (code, rawSeries) in revByCode)
@@ -52,7 +53,7 @@ public static class Screener
             if (last12 != null && last12.All(r => r.LastYearRevenue is decimal v && v > 0))
                 m.Ttm12YoY = Pct(last12.Sum(r => r.Revenue), last12.Sum(r => r.LastYearRevenue!.Value));
 
-            if (cumEpsByCode.TryGetValue(code, out var cum)) FillEps(m, cum);
+            if (cumEpsByCode.TryGetValue(code, out var cum)) FillEps(m, cum, growthByNetIncome);
             if (prices != null && prices.TryGetValue(code, out var pi))
             {
                 m.Close = pi.Close; m.PE = pi.PE; m.Yield = pi.Yield; m.PB = pi.PB;
@@ -122,49 +123,97 @@ public static class Screener
 
     static int QIndex(int y, int q) => y * 4 + (q - 1);
 
-    static void FillEps(StockMetrics m, Dictionary<(int Y, int Q), decimal> cum)
+    /// <summary>
+    /// 由累計 EPS/淨利推算單季數字。
+    /// 公司若在年度中辦理盈餘轉增資、股票股利、分割或減資，財報會以新股數追溯調整「當期累計 EPS」，
+    /// 但前一季的累計 EPS 仍是舊股數，直接相減會失真（例如出現大幅負值）。
+    /// 因此有淨利資料時：單季 EPS = 單季淨利 ÷ 本季隱含股數（累計淨利 ÷ 累計 EPS）。
+    /// 成長率預設以淨利計算，不受股本變動影響。
+    /// </summary>
+    static void FillEps(StockMetrics m, Dictionary<(int Y, int Q), EpsPoint> cum, bool byNI)
     {
-        // 累計 → 單季
-        var single = new SortedDictionary<int, decimal>();
+        // 隱含股數（千股）：累計淨利(千元) ÷ 累計 EPS；EPS 太小或正負不一致時不可靠
+        decimal? Shares(int y, int q)
+        {
+            if (!cum.TryGetValue((y, q), out var p) || p.NI is not decimal ni) return null;
+            if (Math.Abs(p.Eps) < 0.05m || ni == 0 || Math.Sign(ni) != Math.Sign(p.Eps)) return null;
+            return ni / p.Eps;
+        }
+
+        var singleEps = new SortedDictionary<int, decimal>();
+        var singleNI = new SortedDictionary<int, decimal>();
         foreach (var ((y, q), v) in cum)
         {
-            if (q == 1) single[QIndex(y, 1)] = v;
-            else if (cum.TryGetValue((y, q - 1), out var prev)) single[QIndex(y, q)] = v - prev;
+            decimal? ni = null;
+            if (q == 1) ni = v.NI;
+            else if (cum.TryGetValue((y, q - 1), out var prev) && v.NI is decimal a && prev.NI is decimal b) ni = a - b;
+            if (ni is decimal n) singleNI[QIndex(y, q)] = n;
+
+            if (q == 1) singleEps[QIndex(y, 1)] = v.Eps;
+            else if (ni is decimal n2 && Shares(y, q) is decimal sh) singleEps[QIndex(y, q)] = Math.Round(n2 / sh, 2);
+            else if (cum.TryGetValue((y, q - 1), out var prev2)) singleEps[QIndex(y, q)] = v.Eps - prev2.Eps;
         }
-        m.QuarterEpsHistory = single.Select(kv => (kv.Key / 4, kv.Key % 4 + 1, kv.Value)).ToList();
-        if (single.Count > 0)
+        m.QuarterEpsHistory = singleEps.Select(kv => new QuarterPoint(kv.Key / 4, kv.Key % 4 + 1, kv.Value,
+            singleNI.TryGetValue(kv.Key, out var n) ? n : null)).ToList();
+        m.GrowthByNetIncome = byNI;
+
+        // 成長率用的數列：淨利（預設）或 EPS；該公司完全沒有淨利資料時改用 EPS
+        bool useNI = byNI && singleNI.Count > 0;
+        var g = useNI ? singleNI : singleEps;
+
+        if (singleEps.Count > 0)
         {
-            int last = single.Keys.Max();
-            decimal qe = single[last];
+            int last = singleEps.Keys.Max();
+            decimal qe = singleEps[last];
             m.EpsQuarterLabel = $"{last / 4}Q{last % 4 + 1}";
             m.QEps = qe;
-            if (single.TryGetValue(last - 4, out var ly)) { m.QEpsYoY = Growth(qe, ly, out var t); m.QEpsYoYTurn = t; }
-            if (single.TryGetValue(last - 1, out var lq)) { m.QEpsQoQ = Growth(qe, lq, out var t); m.QEpsQoQTurn = t; }
+            if (singleNI.TryGetValue(last, out var lastNi)) m.QNetIncome = lastNi;
 
-            if (Enumerable.Range(0, 4).All(i => single.ContainsKey(last - i)))
+            if (g.TryGetValue(last, out var cur))
             {
-                m.Eps4Q = Enumerable.Range(0, 4).Sum(i => single[last - i]);
-                if (Enumerable.Range(4, 4).All(i => single.ContainsKey(last - i)))
-                {
-                    var prev4 = Enumerable.Range(4, 4).Sum(i => single[last - i]);
-                    m.Eps4QYoY = Growth(m.Eps4Q.Value, prev4, out var t); m.Eps4QYoYTurn = t;
-                }
+                if (g.TryGetValue(last - 4, out var ly)) { m.QEpsYoY = Growth(cur, ly, out var t); m.QEpsYoYTurn = t; }
+                if (g.TryGetValue(last - 1, out var lq)) { m.QEpsQoQ = Growth(cur, lq, out var t); m.QEpsQoQTurn = t; }
+            }
+
+            if (Enumerable.Range(0, 4).All(i => singleEps.ContainsKey(last - i)))
+            {
+                // 近四季 EPS：有淨利與股數時用「近四季淨利 ÷ 最新股數」，避免不同股數基礎相加
+                var sh = Shares(last / 4, last % 4 + 1);
+                if (sh != null && Enumerable.Range(0, 4).All(i => singleNI.ContainsKey(last - i)))
+                    m.Eps4Q = Math.Round(Enumerable.Range(0, 4).Sum(i => singleNI[last - i]) / sh.Value, 2);
+                else
+                    m.Eps4Q = Enumerable.Range(0, 4).Sum(i => singleEps[last - i]);
+            }
+            if (Enumerable.Range(0, 8).All(i => g.ContainsKey(last - i)))
+            {
+                var cur4 = Enumerable.Range(0, 4).Sum(i => g[last - i]);
+                var prev4 = Enumerable.Range(4, 4).Sum(i => g[last - i]);
+                m.Eps4QYoY = Growth(cur4, prev4, out var t); m.Eps4QYoYTurn = t;
             }
 
             int streak = 0;
-            for (int qi = last; single.ContainsKey(qi) && single.ContainsKey(qi - 4); qi--)
+            for (int qi = last; g.ContainsKey(qi) && g.ContainsKey(qi - 4); qi--)
             {
-                if (single[qi] > single[qi - 4]) streak++; else break;
+                if (g[qi] > g[qi - 4]) streak++; else break;
             }
             m.EpsYoYStreak = streak;
+
+            // 股本變動：本季隱含股數 vs 去年同季
+            var shNow = Shares(last / 4, last % 4 + 1);
+            var shLy = Shares(last / 4 - 1, last % 4 + 1);
+            if (shNow != null && shLy != null) m.ShareChange = Math.Round((shNow.Value / shLy.Value - 1) * 100, 1);
         }
 
         var fullYears = cum.Keys.Where(k => k.Q == 4).Select(k => k.Y).OrderByDescending(y => y).ToList();
         if (fullYears.Count > 0)
         {
             int fy = fullYears[0];
-            m.LastFullYear = fy; m.YearEps = cum[(fy, 4)];
-            if (cum.TryGetValue((fy - 1, 4), out var py)) { m.YearEpsGrowth = Growth(m.YearEps.Value, py, out var t); m.YearEpsTurn = t; }
+            m.LastFullYear = fy; m.YearEps = cum[(fy, 4)].Eps;
+            if (cum.TryGetValue((fy - 1, 4), out var py))
+            {
+                if (useNI && cum[(fy, 4)].NI is decimal a && py.NI is decimal b) { m.YearEpsGrowth = Growth(a, b, out var t); m.YearEpsTurn = t; }
+                else { m.YearEpsGrowth = Growth(m.YearEps.Value, py.Eps, out var t); m.YearEpsTurn = t; }
+            }
         }
     }
 
