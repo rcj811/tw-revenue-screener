@@ -572,6 +572,10 @@ public class MainForm : Form
             }
         }
         grid.Rows.AddRange(rows.ToArray());
+        grid.ClearSelection(); // 不預設選取第一列，避免選取色蓋掉第 1 名的金色
+        // 選取前 10 名時用較深的同色系，仍看得出名次顏色
+        for (int i = 0; i < TopColoredRows; i++)
+            grid.Rows[i].DefaultCellStyle.SelectionBackColor = ControlPaint.Dark(TopColors[i], 0.08f);
         foreach (DataGridViewColumn c in grid.Columns)
             c.HeaderCell.SortGlyphDirection = c.Name == sortKey ? (chkDesc.Checked ? SortOrder.Descending : SortOrder.Ascending) : SortOrder.None;
         grid.ResumeLayout();
@@ -746,6 +750,7 @@ public class MainForm : Form
                   && grid.Rows[0].DefaultCellStyle.BackColor == TopColors[0] && grid.Rows[1].DefaultCellStyle.BackColor == TopColors[1]
                   && (grid.Rows.Count <= 10 || grid.Rows[10].DefaultCellStyle.BackColor.IsEmpty)
                   && Equals(grid.Rows[0].Cells["Rank"].Value, 1), $"排序後前 10 名上色（{TopColoredRows} 列）");
+            Check(grid.SelectedRows.Count == 0, "排序後不預設選取，第 1 名金色可見");
             Shot(this, "06_top10");
             chkTop10.Checked = false;
             Check(TopColoredRows == 0 && grid.Rows[0].DefaultCellStyle.BackColor.IsEmpty, "關閉前 10 名上色");
