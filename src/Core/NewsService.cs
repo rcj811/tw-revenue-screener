@@ -74,8 +74,9 @@ public static class NewsService
         }
         items = items.GroupBy(i => i.Title).Select(g => g.First())
                      .OrderByDescending(i => i.Published ?? DateTime.MinValue).Take(40).ToList();
-        WriteCache(code, new CacheFile(DateTime.Now, items));
-        return new NewsResult(items, DateTime.Now, false, null);
+        var fetchedAt = DateTime.Now;
+        WriteCache(code, new CacheFile(fetchedAt, items));
+        return new NewsResult(items, fetchedAt, false, null);
     }
 
     static string Short(Exception ex) => ex is HttpRequestException h && h.StatusCode != null ? $"HTTP {(int)h.StatusCode.Value}" : ex.Message;
