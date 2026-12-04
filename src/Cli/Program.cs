@@ -464,8 +464,8 @@ if (!offlineOnly)
             }
         }
         var techNow = Indicators.LatestSignals(btData.Daily);
-        Console.WriteLine($"    最新技術訊號：三條件 {techNow.Count(t => t.Value.Tech3)} 檔、MACD 翻正 {techNow.Count(t => t.Value.MacdFlip)}、布林開口 {techNow.Count(t => t.Value.BollOpen)}、站上月線且向上 {techNow.Count(t => t.Value.Ma20Up)}、KD 低檔金叉 {techNow.Count(t => t.Value.KdGoldLow)}、量增 {techNow.Count(t => t.Value.VolSurge)}、破月線 {techNow.Count(t => t.Value.BelowMa20)}");
-        Check(techNow.Count > 1700 && techNow.Count(t => t.Value.Ma20Up) > 50 && techNow.Count(t => t.Value.BelowMa20) > 50 && techNow.Count(t => t.Value.MacdFlip) > 0,
+        Console.WriteLine($"    最新技術訊號：三條件 {techNow.Count(x => x.Value.Tech3)} 檔、MACD 翻正 {techNow.Count(x => x.Value.MacdFlip)}、布林開口 {techNow.Count(x => x.Value.BollOpen)}、站上月線且向上 {techNow.Count(x => x.Value.Ma20Up)}、KD 低檔金叉 {techNow.Count(x => x.Value.KdGoldLow)}、量增 {techNow.Count(x => x.Value.VolSurge)}、破月線 {techNow.Count(x => x.Value.BelowMa20)}");
+        Check(techNow.Count > 1700 && techNow.Count(x => x.Value.Ma20Up) > 50 && techNow.Count(x => x.Value.BelowMa20) > 50 && techNow.Count(x => x.Value.MacdFlip) > 0,
             "全市場技術訊號計算");
 
         var dataT = await ds.LoadAllAsync(26, 9, false, true, null, ct, null, withDaily: true);
@@ -487,9 +487,9 @@ if (!offlineOnly)
             var sig = bt.BuildSignals(preset.Criteria, btDays, "YoY", warn);
             var r = bt.Simulate(sig, new BacktestSettings());
             Console.WriteLine($"  ▶ 回測「{preset.Name}」{btDays.Count} 天（{swd.Elapsed.TotalSeconds:0.0} 秒）：交易 {r.TradeCount} 筆、勝率 {r.WinRate:0.0}%、平均 {r.AvgReturnPct:0.00}%、總報酬 {r.TotalReturnPct:0.0}%、最大回撤 {r.MaxDrawdownPct:0.0}%、0050 {r.BenchmarkReturnPct:0.0}%、出場 {string.Join(",", r.ExitReasons.Select(x => x.Key + x.Value))}");
-            foreach (var t in r.Trades.Take(5)) Console.WriteLine($"      {t.Code} {t.Name} {t.EntryDate}@{t.EntryPrice:0.##} → {t.ExitDate}@{t.ExitPrice:0.##} {t.ReturnPct:0.00}% {t.Reason}");
+            foreach (var tr in r.Trades.Take(5)) Console.WriteLine($"      {tr.Code} {tr.Name} {tr.EntryDate}@{tr.EntryPrice:0.##} → {tr.ExitDate}@{tr.ExitPrice:0.##} {tr.ReturnPct:0.00}% {tr.Reason}");
             Check(r.Equity.Count == btDays.Count && r.Equity.All(e => e > 0 && !double.IsNaN(e)) && !double.IsNaN(r.BenchmarkReturnPct), $"回測完成且數值合理：{preset.Name}");
-            Check(r.Trades.All(t => t.ExitDate >= t.EntryDate && t.EntryPrice > 0 && t.ExitPrice > 0 && (t.Reason != "停損" || t.ReturnPct < 0)), $"每筆交易合理：{preset.Name}");
+            Check(r.Trades.All(tr => tr.ExitDate >= tr.EntryDate && tr.EntryPrice > 0 && tr.ExitPrice > 0 && (tr.Reason != "停損" || tr.ReturnPct < 0)), $"每筆交易合理：{preset.Name}");
             if (preset.Name.StartsWith("營收高成長"))
             {
                 Check(r.TradeCount > 10, "營收高成長策略有交易", $"{r.TradeCount} 筆");
