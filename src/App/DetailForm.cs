@@ -333,8 +333,9 @@ public class ComboChart : Control
         if (!string.IsNullOrEmpty(Message)) g.DrawString(Message, Font, Brushes.Gray, 10, top);
         if (count == 0) { if (string.IsNullOrEmpty(Message)) g.DrawString("無資料", Font, Brushes.Gray, 10, top); return; }
 
-        var axes = LineSeries.Select(l => l.Axis).Distinct().Count();
-        float rightPad = 14 + axes * 46 * sc;
+        bool noBars = BarSeries.Count == 0;
+        var axes = LineSeries.Select(l => l.Axis).Distinct().Count() - (noBars ? 1 : 0);
+        float rightPad = 14 + Math.Max(0, axes) * 46 * sc;
         area = new RectangleF(54 * sc, top + 6, Width - 54 * sc - rightPad, Height - top - 6 - 26 * sc);
         if (area.Width < 60 || area.Height < 40) return;
 
@@ -346,7 +347,7 @@ public class ComboChart : Control
         float Yb(double v) => (float)(area.Bottom - (v - bMin) / (bMax - bMin) * area.Height);
         using var gridPen = new Pen(Color.Gainsboro);
         var leftBrush = new SolidBrush(BarSeries.Count == 1 ? Color.FromArgb(70, 110, 170) : Color.DimGray);
-        for (int i = 0; i <= 4; i++)
+        for (int i = 0; i <= 4 && !noBars; i++)
         {
             double v = bMin + (bMax - bMin) * i / 4;
             g.DrawLine(gridPen, area.Left, Yb(v), area.Right, Yb(v));
@@ -409,13 +410,21 @@ public class ComboChart : Control
             lMax += pad; lMin -= grp.Any(l => l.Unit == "%") ? 0 : pad;
             float Yl(double v) => (float)(area.Bottom - (v - lMin) / (lMax - lMin) * area.Height);
             var col = grp.First().Color;
-            float ax = area.Right + 4 + axisNo * 46 * sc;
-            using var axBrush = new SolidBrush(col);
+            bool onLeft = noBars && axisNo == 0; // 沒有長條時，第一組折線的刻度畫在左邊
+            float ax = area.Right + 4 + (axisNo - (noBars ? 1 : 0)) * 46 * sc;
+            using var axBrush = new SolidBrush(onLeft ? Color.DimGray : col);
             for (int i = 0; i <= 4; i++)
             {
                 double v = lMin + (lMax - lMin) * i / 4;
                 var unit = grp.First().Unit;
-                g.DrawString(v.ToString(Math.Abs(lMax) >= 1000 ? "N0" : "0") + unit, small, axBrush, ax, Yl(v) - 7 * sc);
+                var txt = v.ToString(Math.Abs(lMax) >= 1000 ? "N0" : Math.Abs(lMax) >= 10 ? "0" : "0.#") + unit;
+                if (onLeft)
+                {
+                    g.DrawLine(gridPen, area.Left, Yl(v), area.Right, Yl(v));
+                    var tsz = g.MeasureString(txt, small);
+                    g.DrawString(txt, small, axBrush, area.Left - tsz.Width - 2, Yl(v) - tsz.Height / 2);
+                }
+                else g.DrawString(txt, small, axBrush, ax, Yl(v) - 7 * sc);
             }
             if (grp.Any(l => l.Unit == "%"))
                 using (var zp = new Pen(Color.FromArgb(150, col)) { DashStyle = DashStyle.Dash }) g.DrawLine(zp, area.Left, Yl(0), area.Right, Yl(0));
@@ -425,7 +434,7 @@ public class ComboChart : Control
                     .Select(p => new PointF(area.Left + slot * p.i + slot / 2, Yl(p.v!.Value))).ToArray();
                 if (pts.Length > 1) using (var pen = new Pen(l.Color, 2f)) g.DrawLines(pen, pts);
                 using var b = new SolidBrush(l.Color);
-                foreach (var p in pts) g.FillEllipse(b, p.X - 2.5f, p.Y - 2.5f, 5, 5);
+                if (count <= 60) foreach (var p in pts) g.FillEllipse(b, p.X - 2.5f, p.Y - 2.5f, 5, 5); // 點太多時只畫線
                 if (HoverIndex >= 0 && HoverIndex < l.Values.Count && l.Values[HoverIndex] is double hv)
                 {
                     var hp = new PointF(area.Left + slot * HoverIndex + slot / 2, Yl(hv));

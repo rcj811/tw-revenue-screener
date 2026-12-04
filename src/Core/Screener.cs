@@ -17,7 +17,8 @@ public static class Screener
         IReadOnlyDictionary<string, Dictionary<(int Y, int Q), EpsPoint>> cumEpsByCode,
         int targetKey,
         IReadOnlyDictionary<string, PriceInfo>? prices = null,
-        bool growthByNetIncome = true)
+        bool growthByNetIncome = true,
+        IReadOnlyDictionary<string, TechSignal>? tech = null)
     {
         var list = new List<StockMetrics>();
         foreach (var (code, rawSeries) in revByCode)
@@ -54,6 +55,7 @@ public static class Screener
                 m.Ttm12YoY = Pct(last12.Sum(r => r.Revenue), last12.Sum(r => r.LastYearRevenue!.Value));
 
             if (cumEpsByCode.TryGetValue(code, out var cum)) FillEps(m, cum, growthByNetIncome);
+            if (tech != null && tech.TryGetValue(code, out var ts)) m.Tech = ts;
             if (prices != null && prices.TryGetValue(code, out var pi))
             {
                 m.Close = pi.Close; m.PE = pi.PE; m.Yield = pi.Yield; m.PB = pi.PB;
@@ -261,6 +263,7 @@ public static class Screener
         if (c.UsePegMax && !(m.PEG > 0 && m.PEG <= c.PegMax)) return false;
         if (c.UseYieldMin && !(m.Yield >= c.YieldMin)) return false;
         if (c.UsePriceMax && !(m.Close > 0 && m.Close <= c.PriceMax)) return false;
+        if (c.UseTech3 && !(m.Tech?.Tech3 ?? false)) return false;
         return true;
     }
 }

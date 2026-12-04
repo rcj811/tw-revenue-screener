@@ -92,6 +92,8 @@ public class StockMetrics
     public decimal? Yield { get; set; }
     public decimal? PB { get; set; }
     public decimal? PEG { get; set; }                // 本益比 / 近四季EPS年增率
+    public TechSignal? Tech { get; set; }            // 最新交易日的技術訊號（需日線資料）
+    public string TechText => Tech?.Text ?? "";
 
     // 虧轉盈旗標（基期 ≤ 0 且本期 > 0，成長率無法計算）
     public bool QEpsYoYTurn { get; set; }
@@ -144,6 +146,9 @@ public class ScreenCriteria
     public bool UsePegMax { get; set; }            public decimal PegMax { get; set; } = 1;
     public bool UseYieldMin { get; set; }          public decimal YieldMin { get; set; } = 3;
     public bool UsePriceMax { get; set; }          public decimal PriceMax { get; set; } = 100;
+
+    /// <summary>技術面：MACD 翻正＋布林從低檔往上開口＋站上 20 日線且 20 日線向上（三條件同時成立）</summary>
+    public bool UseTech3 { get; set; }
 
     /// <summary>只看自選股</summary>
     public bool WatchlistOnly { get; set; }

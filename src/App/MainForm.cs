@@ -46,6 +46,11 @@ public class MainForm : Form
     readonly NumericUpDown numTop = new() { Minimum = 0, Maximum = 5000, Width = 60 };
     readonly Button btnExport = new() { Text = "匯出 CSV", AutoSize = true };
     readonly Button btnHelp = new() { Text = "說明", AutoSize = true };
+    readonly Button btnBacktestThis = new() { Text = "回測這組條件 ▶", AutoSize = true };
+    readonly TabControl tabs = new() { Dock = DockStyle.Fill };
+    readonly TabPage tabScreen = new() { Text = "　選股　" };
+    readonly TabPage tabBacktest = new() { Text = "　回測　" };
+    BacktestPanel backtest = null!;
     readonly NumericUpDown numFont = new() { Minimum = 8, Maximum = 20, DecimalPlaces = 1, Increment = 0.5m, Width = 55 };
     readonly CheckBox chkTop10 = new() { Text = "前10名上色", AutoSize = true };
     readonly DataGridView grid = new();
@@ -55,6 +60,11 @@ public class MainForm : Form
     readonly TextBox txtLog = new() { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill };
     readonly FlowLayoutPanel critPanel = new() { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, Padding = new Padding(4) };
 
+    readonly Label lblTech = new()
+    {
+        AutoSize = true, MaximumSize = new Size(400, 0), ForeColor = Color.DimGray, Margin = new Padding(22, 0, 3, 3),
+        Text = "MACD 柱狀體由負翻正且 2 根不縮回；布林從壓縮低檔往上開口；收盤站上 20 日線且 20 日線向上。日線資料下載後才有技術訊號。"
+    };
     readonly List<Action> loaders = new();
     readonly List<Action> savers = new();
 
@@ -99,7 +109,7 @@ public class MainForm : Form
             btnUpdate, chkForce, L("歷史月數"), numHistory, chkPrice, Sep(),
             L("篩選月份"), cboMonth, Sep(),
             L("策略"), cboPreset, btnApplyPreset, btnSavePreset, btnDelPreset, btnReset, Sep(),
-            L("排序"), cboSort, chkDesc, chkTop10, L("前"), numTop, L("名(0=全部)"), Sep(), L("字體"), numFont, Sep(), btnExport, btnHelp });
+            L("排序"), cboSort, chkDesc, chkTop10, L("前"), numTop, L("名(0=全部)"), Sep(), L("字體"), numFont, Sep(), btnExport, btnBacktestThis, btnHelp });
 
         var status = new StatusStrip();
         status.Items.AddRange(new ToolStripItem[] { lblStatus, progress, lblCount });
@@ -118,8 +128,18 @@ public class MainForm : Form
         rightSplit.Panel2.Controls.Add(logBox);
         split.Panel2.Controls.Add(rightSplit);
 
-        Controls.Add(split);
-        Controls.Add(top);
+        tabScreen.Controls.Add(split);
+        tabScreen.Controls.Add(top);
+        backtest = new BacktestPanel(settings, () => crit, () => watch, s => SetStatus(s)) { Dock = DockStyle.Fill };
+        backtest.OpenDetail = code =>
+        {
+            var m = allMetrics.FirstOrDefault(x => x.Code == code);
+            if (m != null) OpenDetail(m); else MessageBox.Show(this, $"{code} 不在目前的資料中（可能已下市或沒有月營收資料）。");
+        };
+        tabBacktest.Controls.Add(backtest);
+        tabs.TabPages.Add(tabScreen);
+        tabs.TabPages.Add(tabBacktest);
+        Controls.Add(tabs);
         Controls.Add(status);
         Load += (_, _) =>
         {
@@ -145,6 +165,7 @@ public class MainForm : Form
         chkDesc.CheckedChanged += (_, _) => ApplyFilter();
         numTop.ValueChanged += (_, _) => ApplyFilter();
         btnExport.Click += (_, _) => ExportCsv();
+        btnBacktestThis.Click += (_, _) => { foreach (var sv in savers) sv(); backtest.UseCurrentCriteria(); tabs.SelectedTab = tabBacktest; };
         btnHelp.Click += (_, _) => ShowHelp();
         numFont.Value = (decimal)UiFont.Size;
         numFont.ValueChanged += (_, _) => ApplyFontSize((float)numFont.Value);
@@ -239,6 +260,10 @@ public class MainForm : Form
         chkNI.CheckedChanged += (_, _) => { settings.GrowthByNetIncome = chkNI.Checked; SaveSettings(); RecomputeMetrics(); };
         critPanel.Controls.Add(chkNI);
 
+        Header("■ 技術面（日線）");
+        Row("MACD 翻正＋布林開口＋站上 20 日線（三條件同時成立）", () => crit.UseTech3, v => crit.UseTech3 = v);
+        critPanel.Controls.Add(lblTech);
+
         Header("■ 股價／評價（需勾選「含股價/本益比」）");
         Row("本益比 ≤", () => crit.UsePeMax, v => crit.UsePeMax = v, N("", "倍", 0, 1000, 1, () => crit.PeMax, v => crit.PeMax = v));
         Row("PEG ≤", () => crit.UsePegMax, v => crit.UsePegMax = v, N("", "", 0, 100, 2, () => crit.PegMax, v => crit.PegMax = v));
@@ -301,9 +326,9 @@ public class MainForm : Form
                 "ShareChange" => "本季股數與去年同季相比的變動（盈餘轉增資、現金增資、分割為正；減資為負）",
                 _ => ""
             };
-            bool text = c.Key is "Code" or "Name" or "Market" or "Industry" or "EpsQuarterLabel" or "DataMonth" or "YearEps";
+            bool text = c.Key is "Code" or "Name" or "TechText" or "Market" or "Industry" or "EpsQuarterLabel" or "DataMonth" or "YearEps";
             col.DefaultCellStyle.Alignment = text ? DataGridViewContentAlignment.MiddleLeft : DataGridViewContentAlignment.MiddleRight;
-            col.Width = c.Key switch { "Name" => 80, "Industry" => 100, "Code" => 55, "Market" => 45, _ => 78 };
+            col.Width = c.Key switch { "TechText" => 150, "Name" => 80, "Industry" => 100, "Code" => 55, "Market" => 45, _ => 78 };
             grid.Columns.Add(col);
         }
         // 左右捲動時固定 ★、代號、名稱
@@ -352,6 +377,12 @@ public class MainForm : Form
     {
         if (e.ColumnIndex < 0 || e.RowIndex < 0) return;
         var name = grid.Columns[e.ColumnIndex].Name;
+        if (name == "TechText" && e.Value is string ts && ts.Length > 0)
+        {
+            if (ts.Contains("✓三條件")) { e.CellStyle!.ForeColor = Color.Firebrick; e.CellStyle.Font = boldFont; }
+            else if (ts.Contains("破月線")) e.CellStyle!.ForeColor = Color.ForestGreen;
+            return;
+        }
         if (!ColoredCols.Contains(name)) return;
         var s = e.Value as string;
         if (string.IsNullOrEmpty(s)) return;
@@ -417,7 +448,7 @@ public class MainForm : Form
                 SetData(interim);
                 Log("營收已下載完成，可以先開始篩選；EPS 仍在下載中，完成後會自動補上");
             }));
-            var result = await Task.Run(() => ds.LoadAllAsync(months, quarters, force, price, prog, token, onRev));
+            var result = await Task.Run(() => ds.LoadAllAsync(months, quarters, force, price, prog, token, onRev, withDaily: true));
             chkForce.Checked = false;
             foreach (var w in result.Warnings) Log("⚠ " + w);
             SetData(result);
@@ -488,7 +519,9 @@ public class MainForm : Form
     void RecomputeMetrics()
     {
         if (data == null || cboMonth.SelectedItem is not MonthItem mi) return;
-        allMetrics = Screener.Compute(revByCode, epsByCode, mi.Key, data.Prices, settings.GrowthByNetIncome);
+        allMetrics = Screener.Compute(revByCode, epsByCode, mi.Key, data.Prices, settings.GrowthByNetIncome, data.Tech);
+        if (data.TechDate > 0)
+            lblTech.Text = $"技術訊號日期：{data.TechDate / 10000}/{data.TechDate / 100 % 100:00}/{data.TechDate % 100:00}（{data.Tech.Count(t => t.Value.Tech3)} 檔三條件成立）。MACD 柱狀體由負翻正且 2 根不縮回；布林從壓縮低檔往上開口；收盤站上 20 日線且 20 日線向上。";
         ApplyFilter();
     }
 
@@ -585,6 +618,7 @@ public class MainForm : Form
 
     void RefreshPresetCombo(string? select = null)
     {
+        backtest?.RefreshSources();
         cboPreset.Items.Clear();
         foreach (var p in settings.Presets) cboPreset.Items.Add(p.Name);
         if (select != null) cboPreset.SelectedItem = select;
@@ -833,6 +867,30 @@ public class MainForm : Form
             Shot(df, "02_detail_" + tsmc.Code);
             Check(df.RevenueRows > 12 && df.EpsRows >= 4, $"明細視窗：營收 {df.RevenueRows} 月、EPS {df.EpsRows} 季");
             df.Close();
+
+            // 技術面勾選、訊號欄
+            Check(data!.TechDate > 0 && allMetrics.Count(m => m.TechText.Length > 0) > 300, $"結果表技術訊號欄（{allMetrics.Count(m => m.TechText.Length > 0)} 檔有訊號）");
+            crit = new ScreenCriteria { UseYoY = false, UseStreak = false, UseTech3 = true };
+            LoadCriteriaToUi(); ApplyFilter();
+            Check(shown.All(m => m.Tech?.Tech3 == true), $"勾選技術面三條件（{shown.Count} 檔）");
+            crit = new ScreenCriteria { UseYoY = false, UseStreak = false }; LoadCriteriaToUi(); ApplyFilter();
+            cboSort.SelectedIndex = CsvExporter.Columns.FindIndex(c => c.Key == "TechText");
+            Shot(this, "08_tech_column");
+
+            // 回測分頁
+            cboPreset.SelectedIndex = 0; ApplyPreset();
+            btnBacktestThis.PerformClick();
+            Check(tabs.SelectedTab == tabBacktest, "「回測這組條件」切到回測分頁");
+            await backtest.RunAsync(grid: false, startOverride: DateTime.Today.AddDays(-120));
+            var br = backtest.LastResult;
+            Check(br != null && br.Equity.Count > 50 && br.TradeCount > 0, $"回測結果：{br?.TradeCount} 筆、勝率 {br?.WinRate:0.0}%、總報酬 {br?.TotalReturnPct:0.0}%、0050 {br?.BenchmarkReturnPct:0.0}%");
+            Application.DoEvents();
+            Shot(this, "09_backtest");
+            await backtest.RunAsync(grid: true, startOverride: DateTime.Today.AddDays(-120));
+            Check(backtest.LastGrid?.Count == 9, $"參數比較 {backtest.LastGrid?.Count} 組");
+            Application.DoEvents();
+            Shot(this, "10_backtest_grid");
+            tabs.SelectedTab = tabScreen;
 
             // 匯出
             var csv = Path.Combine(dir, "smoke.csv");

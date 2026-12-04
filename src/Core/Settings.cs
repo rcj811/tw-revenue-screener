@@ -18,6 +18,10 @@ public class AppSettings
 {
     public int HistoryMonths { get; set; } = 36;
     public float FontSize { get; set; } = 9.5f;
+    public BacktestSettings Backtest { get; set; } = new();
+    /// <summary>內建策略版本；程式新增內建策略時，舊設定檔自動補上（不會加回使用者刪掉的舊策略）</summary>
+    public int PresetsVersion { get; set; }
+    public const int CurrentPresetsVersion = 2;
     public bool HighlightTop10 { get; set; } = true;
     public int EpsQuarters { get; set; } = 12;
     public bool DownloadPrices { get; set; } = true;
@@ -42,11 +46,19 @@ public class AppSettings
             if (File.Exists(path))
             {
                 var s = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(path, Encoding.UTF8), Opt);
-                if (s != null) { if (s.Presets.Count == 0) s.Presets = BuiltInPresets(); return s; }
+                if (s != null)
+                {
+                    if (s.Presets.Count == 0) s.Presets = BuiltInPresets();
+                    else if (s.PresetsVersion < CurrentPresetsVersion)
+                        foreach (var p in BuiltInPresets().Where(p => p.Criteria.UseTech3 && !s.Presets.Any(x => x.Name == p.Name)))
+                            s.Presets.Add(p); // v2 新增：技術面策略
+                    s.PresetsVersion = CurrentPresetsVersion;
+                    return s;
+                }
             }
         }
         catch { }
-        return new AppSettings { Presets = BuiltInPresets() };
+        return new AppSettings { Presets = BuiltInPresets(), PresetsVersion = CurrentPresetsVersion };
     }
 
     public void Save(string? path = null)
@@ -72,6 +84,10 @@ public class AppSettings
             { UseYoY = true, YoYMin = 10, UseStreak = false, UseYoYAccel = true, UseMoM = true, MoMMin = 0 } },
         new Preset { Name = "成長且價格合理（PEG≤1）", Criteria = new ScreenCriteria
             { UseYoY = true, YoYMin = 10, UseStreak = false, UseEps4QYoY = true, Eps4QYoYMin = 20, UsePegMax = true, PegMax = 1 } },
+        new Preset { Name = "MACD 翻正＋布林開口＋站上 20 日線（技術面三條件）", Criteria = new ScreenCriteria
+            { UseYoY = false, UseStreak = false, UseTech3 = true } },
+        new Preset { Name = "營收成長＋技術面三條件", Criteria = new ScreenCriteria
+            { UseYoY = true, YoYMin = 10, UseYoYMax = true, YoYMax = 500, UseStreak = false, UseTech3 = true } },
         new Preset { Name = "EPS 連續 3 季年增", Criteria = new ScreenCriteria
             { UseYoY = false, UseStreak = false, UseEpsStreak = true, EpsStreakQuarters = 3, UseQEps = true, QEpsMin = 0.3m } },
     };
@@ -98,6 +114,7 @@ public static class CsvExporter
     {
         new("Code", "代號", r => r.Code),
         new("Name", "名稱", r => r.Name),
+        new("TechText", "技術訊號", r => r.TechText),
         new("Market", "市場", r => r.Market),
         new("Industry", "產業", r => r.Industry),
         new("DataMonth", "資料月份", r => $"{r.DataMonth / 100}/{r.DataMonth % 100:00}"),

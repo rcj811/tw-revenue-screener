@@ -41,11 +41,11 @@ jobs:
           path: dist/
 
       - name: Self-test (real data from MOPS / TWSE / TPEx)
-        timeout-minutes: 55
+        timeout-minutes: 90
         run: dotnet run -c Release --project src/Cli -- --fresh 2>&1 | tee selftest.log
 
       - name: App smoke test (start, load cache, screen, close)
-        timeout-minutes: 55
+        timeout-minutes: 90
         if: always() && hashFiles('src/App/App.csproj') != ''
         shell: pwsh
         run: |

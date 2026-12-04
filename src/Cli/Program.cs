@@ -190,6 +190,124 @@ Console.WriteLine("== 1. 計算邏輯（假資料）==");
     Check(st2.Watchlist.Contains("2330") && st2.Current.YoYMin == 33 && st2.Presets.Count == st.Presets.Count, "設定/策略/自選股存檔與讀回");
 }
 
+
+Console.WriteLine("\n== 1b. 技術指標、日線還原、回測（假資料）==");
+{
+    DailySeries Mk(string code, double[] c, double[]? v = null, int startDate = 20250102)
+    {
+        int n = c.Length;
+        var s = new DailySeries { Code = code, Dates = new int[n], Open = new double[n], High = new double[n], Low = new double[n], Close = new double[n], Volume = new double[n], RawClose = new double[n] };
+        var d = Backtester.ToDate(startDate);
+        for (int i = 0; i < n; i++)
+        {
+            while (d.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday) d = d.AddDays(1);
+            s.Dates[i] = int.Parse(d.ToString("yyyyMMdd")); d = d.AddDays(1);
+            s.Open[i] = s.Close[i] = s.RawClose[i] = c[i]; s.High[i] = c[i] * 1.005; s.Low[i] = c[i] * 0.995; s.Volume[i] = v?[i] ?? 1000;
+        }
+        return s;
+    }
+
+    // MACD：持平 60 天後開始上漲 → 翻正那天 f，f+2～f+4 有訊號，f+1、f+5 沒有
+    var mc = Enumerable.Range(0, 80).Select(i => i < 60 ? 100.0 : 100 + (i - 59) * 1.0).ToArray();
+    var ms1 = Mk("M", mc); var mi = Indicators.Compute(ms1);
+    int flip = Enumerable.Range(1, 79).First(i => mi.Osc[i - 1] <= 0 && mi.Osc[i] > 0);
+    Check(flip == 60 && !mi.Signal(ms1, flip + 1).MacdFlip && mi.Signal(ms1, flip + 2).MacdFlip && mi.Signal(ms1, flip + 4).MacdFlip && !mi.Signal(ms1, flip + 5).MacdFlip,
+        "MACD 翻正後第 2～4 天才有訊號（2 根不縮回）", $"flip={flip}");
+    var mc2 = (double[])mc.Clone(); mc2[61] = 99; // 翻正隔天就縮回
+    var ms2 = Mk("M2", mc2); var mi2 = Indicators.Compute(ms2);
+    Check(Enumerable.Range(60, 4).All(i => !mi2.Signal(ms2, i).MacdFlip), "MACD 翻正後立刻縮回不算");
+
+    // 布林：前 150 天大波動、30 天盤整（壓縮），之後連漲 → 開口
+    var bc = Enumerable.Range(0, 185).Select(i => i < 150 ? 100 + (i % 2 == 0 ? 5.0 : -5.0) : i < 180 ? 100.0 : 100 + (i - 179) * 1.5).ToArray();
+    var bs = Mk("B", bc); var bi = Indicators.Compute(bs);
+    Check(bi.Signal(bs, 182).BollOpen && !bi.Signal(bs, 170).BollOpen && !bi.Signal(bs, 100).BollOpen, "布林從壓縮低檔往上開口");
+    Check(bi.Signal(bs, 182).Ma20Up && !bi.Signal(bs, 170).Ma20Up, "站上 20 日線且 20 日線向上");
+    var bc2 = bc.Select((x, i) => i >= 180 ? 100 - (i - 179) * 1.5 : x).ToArray(); // 往下開口
+    var bs2 = Mk("B2", bc2); var bi2 = Indicators.Compute(bs2);
+    Check(!bi2.Signal(bs2, 182).BollOpen && bi2.Signal(bs2, 182).BelowMa20, "往下開口不算，且標示跌破 20 日線");
+
+    // KD 低檔金叉、量增
+    var kc = Enumerable.Range(0, 40).Select(i => i < 39 ? 100 - i * 0.5 : 95.0).ToArray();
+    var ks = Mk("K", kc, Enumerable.Range(0, 40).Select(i => i == 39 ? 2000.0 : 1000.0).ToArray());
+    var kss = Indicators.Compute(ks).Signal(ks, 39);
+    Check(kss.KdGoldLow && kss.VolSurge, "KD 低檔金叉、成交量 > 5 日均量 1.5 倍");
+
+    // 日線檔案、除權息還原：9999 在 2026/09/02 一股變三股（參考價 = 前收 ÷ 3）
+    var tmpd = Path.Combine(Path.GetTempPath(), "tw_daily_" + Guid.NewGuid().ToString("N"));
+    var st = new DailyStore(tmpd);
+    DailyStore.WriteDay(st.DayFile(new DateTime(2026, 9, 1), "T"), new() { new("9999", 300, 310, 290, 300, 1000) });
+    DailyStore.WriteDay(st.DayFile(new DateTime(2026, 9, 2), "T"), new() { new("9999", 100, 105, 99, 102, 3000) });
+    DailyStore.WriteDay(st.DayFile(new DateTime(2026, 9, 3), "T"), new() { new("9999", 102, 104, 101, 103, 3000) });
+    DailyStore.WriteDay(st.DayFile(new DateTime(2026, 9, 4), "T"), null);
+    var built = st.Build(new DateTime(2026, 9, 1), new DateTime(2026, 9, 4), new() { new(20260902, "9999", 100.0 / 300) });
+    var s9 = built["9999"];
+    Check(s9.Count == 3 && Math.Abs(s9.Close[0] - 100) < 1e-9 && s9.RawClose[0] == 300 && s9.Close[1] == 102 && Math.Abs(s9.Volume[0] - 3000) < 1e-6,
+        "除權息/分割還原（前一天 300 → 還原 100，成交量 ×3）", $"{s9.Close[0]} raw {s9.RawClose[0]}");
+    Check(st.TradingDays(new DateTime(2026, 9, 1), new DateTime(2026, 9, 4)).Count == 3, "休市日不算交易日");
+
+    var twJson = "{\"stat\":\"OK\",\"tables\":[{\"fields\":[\"證券代號\",\"證券名稱\",\"成交股數\",\"開盤價\",\"最高價\",\"最低價\",\"收盤價\",\"漲跌(+/-)\"]," +
+                 "\"data\":[[\"2330\",\"台積電\",\"29,037,807\",\"2,330.00\",\"2,335.00\",\"2,255.00\",\"2,260.00\",\"<p style= color:green>-</p>\"],[\"0050\",\"元大台灣50\",\"100\",\"99.75\",\"99.85\",\"96.40\",\"96.40\",\"\"],[\"030001\",\"權證\",\"1\",\"1\",\"1\",\"1\",\"1\",\"\"],[\"1101\",\"台泥\",\"0\",\"--\",\"--\",\"--\",\"--\",\"\"]]}]}";
+    var tw = DailyStore.ParseTwse(twJson)!;
+    Check(tw.Count == 2 && tw[0].Code == "2330" && tw[0].C == 2260 && tw[0].V == 29037807 && tw.Any(b => b.Code == "0050"), "解析證交所日行情（排除權證、無成交）");
+    Check(DailyStore.ParseTwse("{\"stat\":\"很抱歉，沒有符合條件的資料!\"}") == null, "證交所休市日");
+    var tpJson = "{\"date\":\"20261204\",\"tables\":[{\"fields\":[\"代號\",\"名稱\",\"收盤\",\"漲跌\",\"開盤\",\"最高\",\"最低\",\"均價\",\"成交股數\"],\"data\":[[\"8299\",\"群聯\",\"1760.00\",\"-75.00 \",\"1880.00\",\"1890.00\",\"1760.00\",\"1819\",\"2,333,570\"]]}]}";
+    Check(DailyStore.ParseTpex(tpJson, new DateTime(2026, 12, 4))?.Single().C == 1760 && DailyStore.ParseTpex(tpJson, new DateTime(2026, 11, 29)) == null,
+        "解析櫃買日行情（查詢日不符視為休市）");
+
+    // 時點：月營收 11 日起、季報法定期限
+    Check(Backtester.RevenueAsOf(20261110) == 202609 && Backtester.RevenueAsOf(20261111) == 202610 && Backtester.RevenueAsOf(20260105) == 202511,
+        "月營收公布時點（10 日前只能用上上月）");
+    Check(Backtester.EpsDeadline(2026, 3) == 20261114 && Backtester.EpsDeadline(2025, 4) == 20260331 && Backtester.EpsDeadline(2026, 1) == 20260515, "季報公布期限");
+
+    // 回測模擬：停利、停損（跳空）、到期、冷卻、資金上限、手續費
+    double[] Path_(params double[] x) => x;
+    var dd = new Dictionary<string, DailySeries>
+    {
+        ["1111"] = Mk("1111", Path_(100, 100, 107, 107, 107, 107, 107)),
+        ["2222"] = Mk("2222", Path_(50, 50, 48, 48, 48, 48, 48)),
+        ["3333"] = Mk("3333", Path_(10, 10, 10, 10, 10, 10, 10)),
+    };
+    dd["1111"].High[2] = 108; dd["1111"].Open[2] = 101;   // D2 盤中觸及 +7%
+    dd["2222"].Open[2] = 48;                                // D2 跳空跌破 -3%
+    var days7 = dd["1111"].Dates.ToList();
+    List<(int, List<BtSignal>)> Sig(params (int day, string code)[] x) =>
+        days7.Select((d, i) => (d, x.Where(y => y.day == i).Select(y => new BtSignal(y.code, y.code)).ToList())).ToList();
+    var btr = new Backtester(new Dictionary<string, List<MonthlyRevenue>>(), new Dictionary<string, Dictionary<(int Y, int Q), EpsPoint>>(), dd);
+    var bp = new BacktestSettings { StopLossPct = 3, TakeProfitPct = 7, ExitBelowMa20 = false, MaxHoldDays = 3, CooldownDays = 1, Capital = 1_000_000, PositionPct = 20, MaxPositions = 5, FeeDiscount = 1 };
+    var res1 = btr.Simulate(Sig((0, "1111"), (0, "2222"), (0, "3333"), (2, "1111")), bp, "0050");
+    var t1 = res1.Trades.First(t => t.Code == "1111"); var t2 = res1.Trades.First(t => t.Code == "2222"); var t3 = res1.Trades.First(t => t.Code == "3333");
+    Check(t1.Reason == "停利" && t1.ExitPrice == 107 && t1.ReturnPct > 6.3 && t1.ReturnPct < 6.45, "停利 +7%（扣手續費、證交稅後約 +6.4%）", $"{t1.Reason} {t1.ExitPrice} {t1.ReturnPct:0.00}%");
+    Check(t2.Reason == "停損" && t2.ExitPrice == 48, "跳空跌破停損以開盤價出場", $"{t2.Reason} {t2.ExitPrice}");
+    Check(t3.Reason == "持有到期" && t3.HoldDays == 3 && t3.ExitDate == days7[4], "最長持有天數到期出場", $"{t3.Reason} {t3.HoldDays}");
+    Check(res1.Trades.Count(t => t.Code == "1111") == 1, "出場後冷卻天數內不再買同一檔");
+    Check(res1.Warnings.Any(w => w.Contains("0050")) && res1.Equity.Count == 7 && Math.Abs(res1.Equity[0] - 1_000_000) < 1e-6, "資金曲線與無大盤資料提示");
+    var res2 = btr.Simulate(Sig((0, "1111"), (0, "2222"), (0, "3333")), new BacktestSettings { MaxPositions = 2, ExitBelowMa20 = false, StopLossPct = 3, TakeProfitPct = 7, MaxHoldDays = 3 }, "0050");
+    Check(!res2.Trades.Any(t => t.Code == "3333"), "最多同時持有檔數");
+    var res3 = btr.Simulate(Sig((0, "1111")), new BacktestSettings { BuyNextOpen = false, ExitBelowMa20 = false, StopLossPct = 3, TakeProfitPct = 7 }, "0050");
+    Check(res3.Trades.Single().EntryDate == days7[0] && res3.Trades.Single().EntryPrice == 100, "當天收盤買進");
+    var grid = btr.RunGrid(Sig((0, "1111"), (0, "2222")), bp, new() { 2, 3 }, new() { 5, 7 });
+    Check(grid.Count == 4 && grid.First(g => g.Stop == 3 && g.Take == 5).Full.Trades.First(t => t.Code == "1111").ExitPrice == 105, "參數比較（停利 5% 在 105 出場）");
+    Check(Backtester.ParseList("2, 3，5、x") is var pl && pl.SequenceEqual(new double[] { 2, 3, 5 }), "清單輸入解析");
+
+    // 時點正確：Q3 財報 11/14 才公布，11/13 篩選看不到 Q3
+    var ptRev = new Dictionary<string, List<MonthlyRevenue>>
+    {
+        ["5555"] = Enumerable.Range(0, 30).Select(i => { var m = new DateTime(2024, 6, 1).AddMonths(i); return new MonthlyRevenue { Code = "5555", Name = "戊", Market = "上市", Year = m.Year, Month = m.Month, Revenue = 100, YoY = 10 }; }).ToList(),
+    };
+    var ptEps = new Dictionary<string, Dictionary<(int Y, int Q), EpsPoint>>
+    {
+        ["5555"] = new() { [(2025, 1)] = new(1, 100), [(2025, 2)] = new(2, 200), [(2025, 3)] = new(3, 300), [(2025, 4)] = new(4, 400),
+                           [(2026, 1)] = new(1, 100), [(2026, 2)] = new(2, 200), [(2026, 3)] = new(5, 500) },
+    };
+    var ptDaily = new Dictionary<string, DailySeries> { ["5555"] = Mk("5555", Enumerable.Repeat(50.0, 30).ToArray(), null, 20261103) };
+    var ptb = new Backtester(ptRev, ptEps, ptDaily);
+    var ptDays = ptDaily["5555"].Dates.Where(d => d >= 20261112 && d <= 20261117).ToList();
+    var ptSig = ptb.BuildSignals(new ScreenCriteria { UseYoY = false, UseStreak = false, UseQEpsYoY = true, QEpsYoYMin = 50 }, ptDays, "YoY", new());
+    Check(ptSig.Where(x => x.Date < 20261114).All(x => x.Signals.Count == 0) && ptSig.Where(x => x.Date >= 20261114).All(x => x.Signals.Count == 1),
+        "回測不偷看未來：Q3 財報 11/14 後才用", string.Join(" ", ptSig.Select(x => $"{x.Date % 10000}:{x.Signals.Count}")));
+    Check(CriteriaText.Describe(new ScreenCriteria { UseYoY = true, YoYMin = 20, UseTech3 = true, UseStreak = false }).SequenceEqual(new[] { "營收年增率 ≥ 20%", "技術面：MACD 翻正＋布林開口＋站上 20 日線" }), "條件文字說明");
+}
+
 if (!offlineOnly)
 {
     Console.WriteLine("\n== 2. 真實資料下載與解析 ==");
@@ -314,13 +432,71 @@ if (!offlineOnly)
         var capped = all.Where(m => Screener.Match(m, new ScreenCriteria { UseYoY = true, YoYMin = 20, UseYoYMax = true, YoYMax = 500, UseStreak = false })).ToList();
         Check(capped.Count > 0 && capped.All(m => m.YoY <= 500 && m.YoY >= 20), "年增率上限排除極端值", $"{capped.Count} 檔");
 
-        foreach (var preset in AppSettings.BuiltInPresets())
+        foreach (var preset in AppSettings.BuiltInPresets().Where(p => !p.Criteria.UseTech3))
         {
             var res = Sorter.Sort(all.Where(m => Screener.Match(m, preset.Criteria)), "YoY", true);
             Console.WriteLine($"  ▶ {preset.Name}：{res.Count} 檔");
             foreach (var r in res.Take(5))
                 Console.WriteLine($"      {r.Code} {r.Name,-6} 年增 {r.YoY,7}% 月增 {r.MoM,7}% 連增 {r.YoYPositiveStreak,2}月 新高{r.HighMonths,2}月 EPS {r.QEps}({r.EpsQuarterLabel}) 近四季 {r.Eps4Q} PE {r.PE}");
             Check(res.Count > 0 && res.Count < all.Count, $"策略有結果：{preset.Name}");
+        }
+
+
+        // ---- 日線、技術面、回測（真實資料）----
+        Console.WriteLine("\n== 4. 日線、技術面、回測（真實資料）==");
+        var swd = Stopwatch.StartNew();
+        var btStart = DateTime.Today.AddDays(-120);
+        var btData = await ds.LoadForBacktestAsync(btStart, new Progress<ProgressInfo>(p => { if (p.Done % 50 == 0 || p.Done == p.Total) Console.WriteLine($"    {p.Done}/{p.Total} {p.Message}"); }), ct);
+        Console.WriteLine($"    回測資料準備耗時 {swd.Elapsed.TotalMinutes:0.0} 分鐘：日線 {btData.Daily.Count} 檔、回測交易日 {btData.TradingDays.Count} 天");
+        var lastDay = btData.Daily.Values.Max(x => x.Dates[^1]);
+        int onLast = btData.Daily.Values.Count(x => x.Dates[^1] == lastDay);
+        Check(onLast > 1700, "日線：最新交易日上市櫃股票數", $"{lastDay}：{onLast} 檔");
+        Check(btData.Daily.TryGetValue("2330", out var d2330) && d2330.Count >= 200 && btData.Daily.ContainsKey("8299") && btData.Daily.ContainsKey("0050"),
+            "日線含上市、上櫃與 0050", $"2330 {d2330?.Count} 天");
+        if (btData.Daily.TryGetValue("6669", out var w6669))
+        {
+            int a = w6669.IndexOf(20260901), b = w6669.IndexOf(20260902);
+            if (a >= 0 && b >= 0)
+            {
+                double rawDrop = w6669.RawClose[b] / w6669.RawClose[a] - 1, adjDrop = w6669.Close[b] / w6669.Close[a] - 1;
+                Console.WriteLine($"    6669 除權：原始 {w6669.RawClose[a]}→{w6669.RawClose[b]}（{rawDrop:P1}），還原後 {adjDrop:P1}");
+                Check(rawDrop < -0.5 && Math.Abs(adjDrop) < 0.15, "6669 除權（一股變三股）還原後不再像暴跌");
+            }
+        }
+        var techNow = Indicators.LatestSignals(btData.Daily);
+        Console.WriteLine($"    最新技術訊號：三條件 {techNow.Count(t => t.Value.Tech3)} 檔、MACD 翻正 {techNow.Count(t => t.Value.MacdFlip)}、布林開口 {techNow.Count(t => t.Value.BollOpen)}、站上月線且向上 {techNow.Count(t => t.Value.Ma20Up)}、KD 低檔金叉 {techNow.Count(t => t.Value.KdGoldLow)}、量增 {techNow.Count(t => t.Value.VolSurge)}、破月線 {techNow.Count(t => t.Value.BelowMa20)}");
+        Check(techNow.Count > 1700 && techNow.Count(t => t.Value.Ma20Up) > 50 && techNow.Count(t => t.Value.BelowMa20) > 50 && techNow.Count(t => t.Value.MacdFlip) > 0,
+            "全市場技術訊號計算");
+
+        var dataT = await ds.LoadAllAsync(26, 9, false, true, null, ct, null, withDaily: true);
+        var allT = Screener.Compute(dataT.RevenueByCode(), dataT.EpsByCode(), dataT.LatestRevenueMonth, dataT.Prices, true, dataT.Tech);
+        Check(dataT.TechDate == lastDay && allT.Count(m => m.TechText.Length > 0) > 300, "選股頁技術訊號欄", $"{allT.Count(m => m.TechText.Length > 0)} 檔有訊號");
+        foreach (var preset in AppSettings.BuiltInPresets().Where(p => p.Criteria.UseTech3))
+        {
+            var res = allT.Where(m => Screener.Match(m, preset.Criteria)).ToList();
+            Console.WriteLine($"  ▶ {preset.Name}：{res.Count} 檔 " + string.Join("、", res.Take(8).Select(r => $"{r.Code}{r.Name}")));
+            Check(res.All(r => r.Tech!.Tech3), $"技術面策略只留三條件成立：{preset.Name}");
+        }
+
+        var bt = new Backtester(btData.RevenueByCode(), btData.EpsByCode(), btData.Daily);
+        var btDays = btData.TradingDays.Where(d => d >= int.Parse(btStart.ToString("yyyyMMdd"))).ToList();
+        foreach (var preset in AppSettings.BuiltInPresets().Where(p => p.Name.StartsWith("營收高成長") || p.Criteria.UseTech3))
+        {
+            swd.Restart();
+            var warn = new List<string>();
+            var sig = bt.BuildSignals(preset.Criteria, btDays, "YoY", warn);
+            var r = bt.Simulate(sig, new BacktestSettings());
+            Console.WriteLine($"  ▶ 回測「{preset.Name}」{btDays.Count} 天（{swd.Elapsed.TotalSeconds:0.0} 秒）：交易 {r.TradeCount} 筆、勝率 {r.WinRate:0.0}%、平均 {r.AvgReturnPct:0.00}%、總報酬 {r.TotalReturnPct:0.0}%、最大回撤 {r.MaxDrawdownPct:0.0}%、0050 {r.BenchmarkReturnPct:0.0}%、出場 {string.Join(",", r.ExitReasons.Select(x => x.Key + x.Value))}");
+            foreach (var t in r.Trades.Take(5)) Console.WriteLine($"      {t.Code} {t.Name} {t.EntryDate}@{t.EntryPrice:0.##} → {t.ExitDate}@{t.ExitPrice:0.##} {t.ReturnPct:0.00}% {t.Reason}");
+            Check(r.Equity.Count == btDays.Count && r.Equity.All(e => e > 0 && !double.IsNaN(e)) && !double.IsNaN(r.BenchmarkReturnPct), $"回測完成且數值合理：{preset.Name}");
+            Check(r.Trades.All(t => t.ExitDate >= t.EntryDate && t.EntryPrice > 0 && t.ExitPrice > 0 && (t.Reason != "停損" || t.ReturnPct < 0)), $"每筆交易合理：{preset.Name}");
+            if (preset.Name.StartsWith("營收高成長"))
+            {
+                Check(r.TradeCount > 10, "營收高成長策略有交易", $"{r.TradeCount} 筆");
+                var g = bt.RunGrid(sig, new BacktestSettings(), new() { 2, 3, 5 }, new() { 5, 7, 10 });
+                Console.WriteLine("    參數比較（停損/停利：全期報酬 | 前半 | 後半）：" + string.Join("  ", g.Select(x => $"{x.Stop}/{x.Take}:{x.Full.TotalReturnPct:0.0}|{x.First.TotalReturnPct:0.0}|{x.Second.TotalReturnPct:0.0}")));
+                Check(g.Count == 9 && g.Select(x => x.Full.TotalReturnPct).Distinct().Count() > 1, "參數比較 9 組結果不同");
+            }
         }
 
         // 歷史月份也能篩選

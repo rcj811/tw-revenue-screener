@@ -280,7 +280,7 @@ public class DataService
 
     /// <summary>下載（或從快取讀取）指定月數的營收與 EPS</summary>
     public async Task<LoadedData> LoadAllAsync(int months, int epsQuarters, bool forceRefresh, bool withPrice,
-        IProgress<ProgressInfo>? progress, CancellationToken ct, Action<LoadedData>? onRevenueReady = null)
+        IProgress<ProgressInfo>? progress, CancellationToken ct, Action<LoadedData>? onRevenueReady = null, bool withDaily = false)
     {
         var data = new LoadedData();
         var latest = await FindLatestRevenueMonthAsync(ct);
@@ -364,8 +364,67 @@ public class DataService
             done++;
             progress?.Report(new ProgressInfo(done, total, $"股價／本益比（{data.Prices.Count} 檔）"));
         }
+
+        if (withDaily)
+        {
+            // 技術面：最近約 160 個交易日的日線（第一次約 5～10 分鐘，之後每天只補當天）
+            var store = new DailyStore(CacheDir) { Log = Log };
+            var from = DateTime.Today.AddDays(-DailyCalendarDays);
+            await store.EnsureRangeAsync(from, DateTime.Today, progress, ct);
+            data.Daily = await store.LoadAsync(from, DateTime.Today, ct);
+            data.Tech = Indicators.LatestSignals(data.Daily);
+            data.TechDate = data.Tech.Count == 0 ? 0 : data.Tech.Values.Max(t => t.Date);
+        }
         return data;
     }
+
+    /// <summary>
+    /// 回測需要的全部資料：回測期間＋前置 26 個月營收、期間前 3 年起的各季 EPS、期間前約 160 個交易日起的日線（含除權息）。
+    /// 已下載過的都讀快取，只補缺的部分。
+    /// </summary>
+    public Task<BacktestData> LoadForBacktestAsync(int years, IProgress<ProgressInfo>? progress, CancellationToken ct) =>
+        LoadForBacktestAsync(DateTime.Today.AddYears(-years), progress, ct);
+
+    public async Task<BacktestData> LoadForBacktestAsync(DateTime start, IProgress<ProgressInfo>? progress, CancellationToken ct)
+    {
+        var bt = new BacktestData();
+        start = start.Date;
+        bt.Start = start; bt.End = DateTime.Today;
+
+        // 月營收：回測開始前 26 個月起
+        var months = new List<(int Y, int M)>();
+        for (var d = new DateTime(start.Year, start.Month, 1).AddMonths(-26); d <= DateTime.Today; d = d.AddMonths(1)) months.Add((d.Year, d.Month));
+        // EPS：回測開始前 3 年起的每一季
+        var quarters = new List<(int Y, int Q)>();
+        for (int y = start.Year - 3; y <= DateTime.Today.Year; y++)
+            for (int q = 1; q <= 4; q++)
+                if (new DateTime(y, q * 3, 1) <= DateTime.Today) quarters.Add((y, q));
+        int total = months.Count + quarters.Count, done = 0;
+        foreach (var (y, m) in months)
+        {
+            ct.ThrowIfCancellationRequested();
+            var (list, _) = await FetchRevenueMonthAsync(y, m, false, ct);
+            if (list != null) bt.Revenues.AddRange(list);
+            progress?.Report(new ProgressInfo(++done, total, $"回測資料：營收 {y}/{m:00}"));
+        }
+        foreach (var (y, q) in quarters)
+        {
+            ct.ThrowIfCancellationRequested();
+            var (list, _) = await FetchEpsQuarterAsync(y, q, false, ct);
+            if (list != null) bt.Eps.AddRange(list);
+            progress?.Report(new ProgressInfo(++done, total, $"回測資料：EPS {y}Q{q}"));
+        }
+
+        var store = new DailyStore(CacheDir) { Log = Log };
+        var dailyFrom = start.AddDays(-DailyCalendarDays);
+        await store.EnsureRangeAsync(dailyFrom, DateTime.Today, progress, ct);
+        bt.Daily = await store.LoadAsync(dailyFrom, DateTime.Today, ct);
+        bt.TradingDays = store.TradingDays(start, DateTime.Today);
+        return bt;
+    }
+
+    /// <summary>選股頁技術面用的日線天數（日曆天，約 160 個交易日）</summary>
+    public const int DailyCalendarDays = 240;
 
     // ---------------- 只讀本機快取（不連網）----------------
 
@@ -397,6 +456,18 @@ public class DataService
         var data = new LoadedData { LatestRevenueMonth = keys[0], Prices = ReadCachedPrices() };
         foreach (var k in keys) data.Revenues.AddRange(Load<List<MonthlyRevenue>>(RevFile(k / 100, k % 100)) ?? new());
         data.Eps.AddRange(ReadCachedEps(EpsPeriods(epsQuarters)));
+        try
+        {
+            var store = new DailyStore(CacheDir);
+            var from = DateTime.Today.AddDays(-DailyCalendarDays);
+            if (store.TradingDays(from, DateTime.Today).Count > 0)
+            {
+                data.Daily = store.Build(from, DateTime.Today, store.ReadCachedExRights(from.Year, DateTime.Today.Year));
+                data.Tech = Indicators.LatestSignals(data.Daily);
+                data.TechDate = data.Tech.Count == 0 ? 0 : data.Tech.Values.Max(t => t.Date);
+            }
+        }
+        catch { }
         return data;
     }
 
@@ -495,6 +566,26 @@ public class DataService
     }
 }
 
+public class BacktestData
+{
+    public DateTime Start, End;
+    public List<MonthlyRevenue> Revenues { get; } = new();
+    public List<QuarterEps> Eps { get; } = new();
+    public Dictionary<string, DailySeries> Daily { get; set; } = new();
+    public List<int> TradingDays { get; set; } = new();
+
+    public Dictionary<string, List<MonthlyRevenue>> RevenueByCode() =>
+        Revenues.GroupBy(r => r.Code).ToDictionary(g => g.Key, g => g.GroupBy(r => r.Key).Select(x => x.First()).OrderBy(r => r.Key).ToList());
+
+    public Dictionary<string, Dictionary<(int Y, int Q), EpsPoint>> EpsByCode() =>
+        Eps.GroupBy(e => e.Code).ToDictionary(g => g.Key, g =>
+        {
+            var d = new Dictionary<(int, int), EpsPoint>();
+            foreach (var e in g) d[(e.Year, e.Quarter)] = new EpsPoint(e.CumEps, e.CumNetIncome);
+            return d;
+        });
+}
+
 public class DownloadFailedException : Exception
 {
     public DownloadFailedException(string url) : base("下載失敗：" + url) { }
@@ -506,6 +597,9 @@ public class LoadedData
     public List<MonthlyRevenue> Revenues { get; } = new();
     public List<QuarterEps> Eps { get; } = new();
     public Dictionary<string, PriceInfo> Prices { get; set; } = new();
+    public Dictionary<string, DailySeries> Daily { get; set; } = new();
+    public Dictionary<string, TechSignal> Tech { get; set; } = new();
+    public int TechDate { get; set; }
     public List<string> Warnings { get; } = new();
 
     public Dictionary<string, List<MonthlyRevenue>> RevenueByCode() =>
