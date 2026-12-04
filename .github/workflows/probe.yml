@@ -13,6 +13,7 @@ jobs:
       - name: probe
         run: |
           set +e +o pipefail
+          export PYTHONIOENCODING=utf-8
           UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36"
           echo "===== twse MI_INDEX"
           curl -sL -m 60 -A "$UA" "https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?date=20261204&type=ALLBUT0999&response=json" -o t.json
@@ -20,9 +21,22 @@ jobs:
           import json;d=json.load(open('t.json',encoding='utf-8'));print(d.get('stat'),d.get('date'))
           for t in d.get('tables',[]):
             print(len(t.get('data',[])),t.get('title'),t.get('fields'))
-            if len(t.get('data',[]))>500: print(t['data'][0]); print([r for r in t['data'] if r[0] in ('2330','6669','0050')])
+            if len(t.get('data',[]))>500: print(t['data'][0]); print([r for r in t['data'] if r[0] in ('2330','6669','0050','2412')])
           "
+          echo "===== twse ex-div day sample (6669 split? search a week)"
+          for d in 20260915 20260916 20260917; do curl -sL -m 60 -A "$UA" "https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?date=$d&type=ALLBUT0999&response=json" -o e.json; python -c "
+          import json;d=json.load(open('e.json',encoding='utf-8'))
+          t=[t for t in d.get('tables',[]) if len(t.get('data',[]))>500]
+          print('$d', [r for r in t[0]['data'] if r[0] in ('6669','2330')] if t else d.get('stat'))
+          "; sleep 2; done
           echo "===== twse holiday"; curl -sL -m 60 -A "$UA" "https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?date=20261129&type=ALLBUT0999&response=json" | head -c 300; echo
+          echo "===== tpex old detail"
+          curl -sL -m 60 -A "$UA" "https://www.tpex.org.tw/web/stock/aftertrading/daily_close_quotes/stk_quote_result.php?l=zh-tw&d=115/12/04&se=EW&o=json" -o q.json
+          python -c "
+          import json;d=json.load(open('q.json',encoding='utf-8'))
+          for t in d['tables']: print(len(t['data']), t.get('title')); print([r for r in t['data'] if r[0] in ('6488','8299','3105','006201')])
+          "
+          echo "===== tpex holiday"; curl -sL -m 60 -A "$UA" "https://www.tpex.org.tw/web/stock/aftertrading/daily_close_quotes/stk_quote_result.php?l=zh-tw&d=115/11/29&se=EW&o=json" | head -c 400; echo
           echo "===== tpex new"
           curl -sL -m 60 -A "$UA" "https://www.tpex.org.tw/www/zh-tw/afterTrading/dailyQ?date=2026/12/04&type=EW&response=json" -o p.json
           python -c "
