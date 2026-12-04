@@ -1,0 +1,43 @@
+name: release-version
+# 把指定的版本（tag）編譯成永久保存的 Release，不會被 latest 覆蓋
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要發佈的 tag，例如 v1.0-before-backtest'
+        required: true
+      title:
+        description: 'Release 標題'
+        required: true
+      notes:
+        description: '說明'
+        required: false
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Publish
+        run: |
+          dotnet publish src/App/App.csproj -c Release -r win-x64 --self-contained true \
+            -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true \
+            -p:EnableCompressionInSingleFile=true -o out
+          mkdir -p dist && cp out/TwRevenueScreener.exe dist/ && cp README.md dist/ 2>/dev/null || true
+          cd dist && 7z a ../TwRevenueScreener-${{ inputs.tag }}-win-x64.zip . > /dev/null
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete "${{ inputs.tag }}" -y 2>/dev/null || true
+          gh release create "${{ inputs.tag }}" TwRevenueScreener-${{ inputs.tag }}-win-x64.zip \
+            --verify-tag --title "${{ inputs.title }}" --notes "${{ inputs.notes }}"
