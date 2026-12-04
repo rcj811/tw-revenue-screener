@@ -14,9 +14,25 @@ jobs:
         run: |
           set +e +o pipefail
           UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36"
-          echo "===== finmind price"; curl -sL -m 60 "https://api.finmindtrade.com/api/v4/data?dataset=TaiwanStockPrice&data_id=6669&start_date=2026-10-20" | head -c 700; echo
-          echo "===== bing rss"; curl -sL -m 30 -A "$UA" "https://www.bing.com/news/search?q=%E7%B7%AF%E7%A9%8E+6669&format=rss&setlang=zh-TW&cc=TW" | head -c 1500; echo
-          echo "===== yahoo rss"; curl -sL -m 30 -A "$UA" "https://tw.stock.yahoo.com/rss?s=6669.TW" | head -c 1200; echo
-          echo "===== yahoo rss2"; curl -sL -m 30 -A "$UA" "https://tw.stock.yahoo.com/rss?s=6669" | head -c 600; echo
-          echo "===== cnyes"; curl -sL -m 30 -A "$UA" "https://ess.api.cnyes.com/ess/api/v1/news/keyword?q=%E7%B7%AF%E7%A9%8E&limit=5&page=1" | head -c 1200; echo
+          echo "===== twse MI_INDEX"
+          curl -sL -m 60 -A "$UA" "https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?date=20261204&type=ALLBUT0999&response=json" -o t.json
+          python -c "
+          import json;d=json.load(open('t.json',encoding='utf-8'));print(d.get('stat'),d.get('date'))
+          for t in d.get('tables',[]):
+            print(len(t.get('data',[])),t.get('title'),t.get('fields'))
+            if len(t.get('data',[]))>500: print(t['data'][0]); print([r for r in t['data'] if r[0] in ('2330','6669','0050')])
+          "
+          echo "===== twse holiday"; curl -sL -m 60 -A "$UA" "https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?date=20261129&type=ALLBUT0999&response=json" | head -c 300; echo
+          echo "===== tpex new"
+          curl -sL -m 60 -A "$UA" "https://www.tpex.org.tw/www/zh-tw/afterTrading/dailyQ?date=2026/12/04&type=EW&response=json" -o p.json
+          python -c "
+          import json;d=json.load(open('p.json',encoding='utf-8'));print(d.get('stat'),d.get('date'), list(d.keys()))
+          for t in d.get('tables',[]):
+            print(len(t.get('data',[])),t.get('title'),t.get('fields'))
+            if len(t.get('data',[]))>300: print(t['data'][0]); print([r for r in t['data'] if r[0] in ('6488','3105','8299')])
+          "
+          echo "===== tpex old"
+          curl -sL -m 60 -A "$UA" "https://www.tpex.org.tw/web/stock/aftertrading/daily_close_quotes/stk_quote_result.php?l=zh-tw&d=115/12/04&se=EW&o=json" | head -c 800; echo
+          echo "===== timing: 5 quick twse requests"
+          for d in 20261203 20261202 20261201 20261127 20261126; do s=$(date +%s%N); c=$(curl -sL -m 60 -A "$UA" -o x.json -w "%{http_code} %{size_download}" "https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?date=$d&type=ALLBUT0999&response=json"); e=$(date +%s%N); echo "$d $c $(( (e-s)/1000000 ))ms"; sleep 2; done
           exit 0
