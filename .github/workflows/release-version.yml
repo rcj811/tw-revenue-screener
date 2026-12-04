@@ -1,17 +1,8 @@
 name: release-version
-# 把指定的版本（tag）編譯成永久保存的 Release，不會被 latest 覆蓋
+# 推送 release/xxx 分支 → 編譯並建立永久保存的 Release（tag 名稱 = xxx），不會被 latest 覆蓋
 on:
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: '要發佈的 tag，例如 v1.0-before-backtest'
-        required: true
-      title:
-        description: 'Release 標題'
-        required: true
-      notes:
-        description: '說明'
-        required: false
+  push:
+    branches: ['release/**']
 permissions:
   contents: write
 jobs:
@@ -22,8 +13,6 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.tag }}
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
@@ -33,11 +22,13 @@ jobs:
             -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true \
             -p:EnableCompressionInSingleFile=true -o out
           mkdir -p dist && cp out/TwRevenueScreener.exe dist/ && cp README.md dist/ 2>/dev/null || true
-          cd dist && 7z a ../TwRevenueScreener-${{ inputs.tag }}-win-x64.zip . > /dev/null
+          TAG="${GITHUB_REF_NAME#release/}"
+          echo "TAG=$TAG" >> $GITHUB_ENV
+          cd dist && 7z a ../TwRevenueScreener-$TAG-win-x64.zip . > /dev/null
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release delete "${{ inputs.tag }}" -y 2>/dev/null || true
-          gh release create "${{ inputs.tag }}" TwRevenueScreener-${{ inputs.tag }}-win-x64.zip \
-            --verify-tag --title "${{ inputs.title }}" --notes "${{ inputs.notes }}"
+          gh release delete "$TAG" -y 2>/dev/null || true
+          NOTES="永久保存的版本（分支 ${GITHUB_REF_NAME}，commit ${GITHUB_SHA::7}）。之後的修改不喜歡時，可以下載這一版使用；程式碼也可從此分支還原。"
+          gh release create "$TAG" TwRevenueScreener-$TAG-win-x64.zip --target "$GITHUB_SHA" --title "$TAG（保存版）" --notes "$NOTES"
