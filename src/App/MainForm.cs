@@ -594,11 +594,11 @@ public class MainForm : Form
         TopColoredRows = 0;
         if (chkTop10.Checked)
         {
-            var prop = typeof(StockMetrics).GetProperty(sortKey);
+            var prop = typeof(StockMetrics).GetProperty(sortKey == "TechText" ? "TechScore" : sortKey);
             int sortCol = grid.Columns[sortKey]?.Index ?? -1;
             for (int i = 0; i < rows.Count && i < TopColors.Length; i++)
             {
-                if (prop != null && prop.GetValue(shown[i]) == null) break;
+                if (prop != null && (prop.GetValue(shown[i]) is null or "")) break;
                 rows[i].DefaultCellStyle.BackColor = TopColors[i];
                 if (sortCol >= 0) rows[i].Cells[sortCol].Style.Font = boldFont;
                 TopColoredRows++;
@@ -876,6 +876,9 @@ public class MainForm : Form
             Check(shown.All(m => m.Tech?.Tech3 == true), $"勾選技術面三條件（{shown.Count} 檔）");
             crit = new ScreenCriteria { UseYoY = false, UseStreak = false }; LoadCriteriaToUi(); ApplyFilter();
             cboSort.SelectedIndex = CsvExporter.Columns.FindIndex(c => c.Key == "TechText");
+            chkDesc.Checked = true;
+            Check(shown.Count > 0 && shown[0].TechText.Length > 0 && (shown[0].Tech!.Tech3 || !allMetrics.Any(m => m.Tech?.Tech3 == true)),
+                $"技術訊號欄排序：最強的在最前（第一名：{shown.FirstOrDefault()?.Code} {shown.FirstOrDefault()?.TechText}）");
             Shot(this, "08_tech_column");
 
             // 回測分頁

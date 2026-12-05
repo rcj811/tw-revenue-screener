@@ -17,6 +17,9 @@ public class TechSignal
     public bool Ma20Down;      // 20 日線下彎
     public bool Tech3 => MacdFlip && BollOpen && Ma20Up;
 
+    /// <summary>排序用的訊號強度：三條件最高，跌破月線扣分</summary>
+    public int Score => (Tech3 ? 100 : 0) + (MacdFlip ? 20 : 0) + (BollOpen ? 20 : 0) + (Ma20Up ? 10 : 0) + (KdGoldLow ? 5 : 0) + (VolSurge ? 3 : 0) - (BelowMa20 ? 10 : 0);
+
     /// <summary>結果表「技術訊號」欄的文字</summary>
     public string Text
     {

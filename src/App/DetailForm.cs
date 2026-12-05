@@ -259,6 +259,8 @@ public class ComboChart : Control
     public List<ChartSeries> BarSeries { get; set; } = new();
     public List<ChartSeries> LineSeries { get; set; } = new();
     public bool ShowBarValues { get; set; } = true;
+    /// <summary>X 軸只在有文字的位置畫標籤（長期間的日資料用）</summary>
+    public bool SparseLabels { get; set; }
     public string LeftAxisUnit { get; set; } = "";
     public int HoverIndex { get; private set; } = -1;
 
@@ -390,8 +392,20 @@ public class ComboChart : Control
         }
         // X 軸標籤
         int every = Math.Max(1, (int)Math.Ceiling(count / (area.Width / (40f * sc))));
+        float lastLabelRight = float.MinValue;
         for (int i = 0; i < count; i++)
         {
+            if (SparseLabels)
+            {
+                // 只畫非空白標籤（例如每月第一天），彼此太近就跳過
+                if (string.IsNullOrEmpty(Labels[i])) continue;
+                var w0 = g.MeasureString(Labels[i], small).Width;
+                float x0 = area.Left + slot * i + slot / 2 - w0 / 2;
+                if (x0 < lastLabelRight + 6) continue;
+                lastLabelRight = x0 + w0;
+                g.DrawString(Labels[i], small, Brushes.DimGray, x0, area.Bottom + 3);
+                continue;
+            }
             if (i % every != 0 && i != count - 1) continue;
             var lab = Labels[i];
             var sz = g.MeasureString(lab, small);

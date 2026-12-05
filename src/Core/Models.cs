@@ -94,6 +94,7 @@ public class StockMetrics
     public decimal? PEG { get; set; }                // 本益比 / 近四季EPS年增率
     public TechSignal? Tech { get; set; }            // 最新交易日的技術訊號（需日線資料）
     public string TechText => Tech?.Text ?? "";
+    public int? TechScore => Tech?.Score;
 
     // 虧轉盈旗標（基期 ≤ 0 且本期 > 0，成長率無法計算）
     public bool QEpsYoYTurn { get; set; }

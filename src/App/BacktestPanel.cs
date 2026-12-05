@@ -33,7 +33,7 @@ public class BacktestPanel : UserControl
     readonly ComboBox cboBuy = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 170 };
     readonly NumericUpDown numStop = Num(0, 50, 1), numTake = Num(0, 200, 1), numHold = Num(0, 250, 0), numCool = Num(0, 60, 0),
         numCapital = Num(10_000, 1_000_000_000, 0), numPct = Num(1, 100, 0), numMaxPos = Num(1, 50, 0), numFee = Num(0.1m, 1, 2);
-    readonly CheckBox chkMa20 = new() { Text = "收盤跌破 20 日線出場", AutoSize = true };
+    readonly CheckBox chkMa20 = new() { Text = "跌破 20 日線出場（前一天在線上、當天收盤跌破）", AutoSize = true };
     readonly TextBox txtStops = new() { Width = 120 }, txtTakes = new() { Width = 120 };
     readonly Button btnRun = new() { Text = "開始回測", AutoSize = true };
     readonly Button btnGrid = new() { Text = "參數比較", AutoSize = true };
@@ -344,7 +344,8 @@ public class BacktestPanel : UserControl
         // 資金曲線（萬元）
         int step = Math.Max(1, r.Dates.Count / 400);
         var idx = Enumerable.Range(0, r.Dates.Count).Where(i => i % step == 0 || i == r.Dates.Count - 1).ToList();
-        equityChart.Labels = idx.Select(i => $"{r.Dates[i] / 10000 % 100}/{r.Dates[i] / 100 % 100}").ToList();
+        equityChart.SparseLabels = true;
+        equityChart.Labels = idx.Select((i, k) => k == 0 || r.Dates[i] / 100 != r.Dates[idx[k - 1]] / 100 ? $"{r.Dates[i] / 10000 % 100}/{r.Dates[i] / 100 % 100}" : "").ToList();
         equityChart.HoverLabels = idx.Select(i => $"{r.Dates[i] / 10000}/{r.Dates[i] / 100 % 100:00}/{r.Dates[i] % 100:00}").ToList();
         equityChart.LineSeries = new List<ChartSeries>
         {

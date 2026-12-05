@@ -11,7 +11,7 @@ public class BacktestSettings
     public bool BuyNextOpen { get; set; } = true;        // true: 訊號隔天開盤買；false: 訊號當天收盤買
     public decimal StopLossPct { get; set; } = 3;        // 停損 %（0 = 不用）
     public decimal TakeProfitPct { get; set; } = 7;      // 停利 %（0 = 不用）
-    public bool ExitBelowMa20 { get; set; } = true;      // 收盤跌破 20 日線出場
+    public bool ExitBelowMa20 { get; set; } = true;      // 收盤跌破 20 日線出場（前一天在線上、當天收盤跌破）
     public int MaxHoldDays { get; set; } = 20;           // 最長持有交易日（0 = 不限）
     public int CooldownDays { get; set; } = 1;           // 同一檔出場後幾天內不再進場
     public decimal Capital { get; set; } = 1_000_000;    // 本金
@@ -281,7 +281,9 @@ public class Backtester
                 else if (!sameDayOpenEntry && o >= x.Target) { price = o; reason = "停利"; }
                 else if (x.Stop > 0 && l <= x.Stop) { price = x.Stop; reason = "停損"; }
                 else if (h >= x.Target) { price = x.Target; reason = "停利"; }
-                else if (p.ExitBelowMa20 && i >= 20 && c < Ind(s).Ma20[i]) { price = c; reason = "跌破20日線"; }
+                // 跌破 20 日線：前一天收盤還在 20 日線之上、今天收盤跌破（真正的「跌破」）；進場當天不判斷
+                else if (p.ExitBelowMa20 && i >= 21 && x.EntryIdx != di && c < Ind(s).Ma20[i] && s.Close[i - 1] >= Ind(s).Ma20[i - 1])
+                { price = c; reason = "跌破20日線"; }
                 else if (p.MaxHoldDays > 0 && di - x.EntryIdx >= p.MaxHoldDays) { price = c; reason = "持有到期"; }
                 if (double.IsNaN(price)) continue;
                 double gross = x.Shares * price;

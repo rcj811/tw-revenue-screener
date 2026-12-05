@@ -289,6 +289,30 @@ Console.WriteLine("\n== 1b. 技術指標、日線還原、回測（假資料）=
     Check(grid.Count == 4 && grid.First(g => g.Stop == 3 && g.Take == 5).Full.Trades.First(t => t.Code == "1111").ExitPrice == 105, "參數比較（停利 5% 在 105 出場）");
     Check(Backtester.ParseList("2, 3，5、x") is var pl && pl.SequenceEqual(new double[] { 2, 3, 5 }), "清單輸入解析");
 
+    // 跌破 20 日線：只在「前一天在線上、今天跌破」時出場；買進時就在線下的不算
+    var maA = Enumerable.Repeat(100.0, 25).Concat(new[] { 100.0, 101, 99, 99, 99 }).ToArray();
+    var maB = Enumerable.Repeat(100.0, 24).Concat(new[] { 90.0, 90, 89, 88, 87, 87 }).ToArray();
+    var ddMa = new Dictionary<string, DailySeries> { ["A"] = Mk("A", maA), ["B"] = Mk("B", maB) };
+    var btMa = new Backtester(new Dictionary<string, List<MonthlyRevenue>>(), new Dictionary<string, Dictionary<(int Y, int Q), EpsPoint>>(), ddMa);
+    var maDays = ddMa["A"].Dates.ToList();
+    var maSig = maDays.Select((d, i) => (d, i == 24 ? new List<BtSignal> { new("A", "A"), new("B", "B") } : new List<BtSignal>())).ToList();
+    var maRes = btMa.Simulate(maSig, new BacktestSettings { StopLossPct = 3, TakeProfitPct = 7, ExitBelowMa20 = true, MaxHoldDays = 0 }, "0050");
+    var ta = maRes.Trades.First(t => t.Code == "A"); var tb = maRes.Trades.First(t => t.Code == "B");
+    Check(ta.Reason == "跌破20日線" && ta.ExitDate == maDays[27] && tb.Reason != "跌破20日線",
+        "跌破 20 日線只算「由上往下跌破」，買進時已在線下不會當天賣出", $"A:{ta.Reason}@{ta.ExitDate % 10000} B:{tb.Reason}");
+    Check(maRes.Trades.All(t => t.HoldDays >= 1 || t.Reason == "停損" || t.Reason == "停利"), "進場當天不因均線出場");
+
+    // 技術訊號排序：三條件最強，沒訊號的排最後
+    var sm = new List<StockMetrics>
+    {
+        new() { Code = "1", Tech = new TechSignal { VolSurge = true } },
+        new() { Code = "2", Tech = new TechSignal { MacdFlip = true, BollOpen = true, Ma20Up = true } },
+        new() { Code = "3", Tech = new TechSignal() },
+        new() { Code = "4" },
+    };
+    var sorted2 = Sorter.Sort(sm, "TechText", true).Select(x => x.Code).ToList();
+    Check(sorted2[0] == "2" && sorted2[^1] == "4", "技術訊號依強度排序", string.Join(",", sorted2));
+
     // 時點正確：Q3 財報 11/14 才公布，11/13 篩選看不到 Q3
     var ptRev = new Dictionary<string, List<MonthlyRevenue>>
     {

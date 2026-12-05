@@ -149,9 +149,11 @@ public static class Sorter
     /// <summary>依欄位排序，空值永遠排在最後</summary>
     public static List<StockMetrics> Sort(IEnumerable<StockMetrics> rows, string key, bool desc)
     {
+        if (key == "TechText") key = "TechScore"; // 技術訊號依強度排序
         var prop = typeof(StockMetrics).GetProperty(key);
         if (prop == null) return rows.ToList();
-        var withVal = rows.Select(r => (r, v: prop.GetValue(r))).ToList();
+        // 空字串視同空值，一律排最後
+        var withVal = rows.Select(r => (r, v: prop.GetValue(r) is string str && str.Length == 0 ? null : prop.GetValue(r))).ToList();
         var nonNull = withVal.Where(x => x.v != null).ToList();
         var nulls = withVal.Where(x => x.v == null).Select(x => x.r);
         IEnumerable<StockMetrics> sorted = desc
