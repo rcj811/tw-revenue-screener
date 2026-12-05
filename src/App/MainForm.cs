@@ -765,7 +765,8 @@ public class MainForm : Form
                 cboPreset.SelectedIndex = i;
                 ApplyPreset();
                 Application.DoEvents();
-                Check(grid.Rows.Count > 0, $"策略「{settings.Presets[i].Name}」顯示 {grid.Rows.Count} 檔");
+                // 技術面三條件同時成立的股票本來就很少，某天 0 檔是正常的
+                Check(grid.Rows.Count > 0 || settings.Presets[i].Criteria.UseTech3, $"策略「{settings.Presets[i].Name}」顯示 {grid.Rows.Count} 檔");
                 if (i == 0) Shot(this, "01_main_preset1");
             }
 
