@@ -313,6 +313,29 @@ Console.WriteLine("\n== 1b. 技術指標、日線還原、回測（假資料）=
     var sorted2 = Sorter.Sort(sm, "TechText", true).Select(x => x.Code).ToList();
     Check(sorted2[0] == "2" && sorted2[^1] == "4", "技術訊號依強度排序", string.Join(",", sorted2));
 
+    // 資料存放位置
+    var dfSrc = Path.Combine(Path.GetTempPath(), "tw_df_src_" + Guid.NewGuid().ToString("N"));
+    var dfDst = Path.Combine(Path.GetTempPath(), "tw_df_dst_" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(Path.Combine(dfSrc, "daily"));
+    File.WriteAllText(Path.Combine(dfSrc, "rev_202610.json"), "[1]");
+    File.WriteAllText(Path.Combine(dfSrc, "daily", "T_20261204.gz"), "x");
+    var oldTime = new DateTime(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+    File.SetLastWriteTimeUtc(Path.Combine(dfSrc, "rev_202610.json"), oldTime);
+    int copiedN = DataFolder.CopyAll(dfSrc, dfDst);
+    Check(copiedN == 2 && File.Exists(Path.Combine(dfDst, "daily", "T_20261204.gz")) && File.GetLastWriteTimeUtc(Path.Combine(dfDst, "rev_202610.json")) == oldTime,
+        "複製資料到新位置（含子資料夾、保留檔案時間）", $"{copiedN} 個");
+    Check(DataFolder.CopyAll(dfSrc, dfDst) == 0, "再次複製時跳過已存在的檔案");
+    Check(DataFolder.Overlaps(dfSrc, Path.Combine(dfSrc, "sub")) && !DataFolder.Overlaps(dfSrc, dfDst), "不能複製到自己裡面");
+    Check(DataFolder.IsWritable(dfDst, out _) && DataFolder.Size(dfSrc) == 4, "檢查資料夾可寫入、計算大小");
+    DataService.CustomCacheDir = dfDst;
+    Check(new DataService().CacheDir == dfDst && new DailyStore().Dir == Path.Combine(dfDst, "daily"), "自訂資料位置生效（營收/EPS/日線都放到新位置）");
+    DataService.CustomCacheDir = null;
+    Check(new DataService().CacheDir == DataService.StandardCacheDir, "恢復預設位置");
+    var stDir = new AppSettings { DataDir = dfDst };
+    var stPath = Path.Combine(dfDst, "settings_test.json");
+    stDir.Save(stPath);
+    Check(AppSettings.Load(stPath).DataDir == dfDst, "資料位置存進設定檔");
+
     // 時點正確：Q3 財報 11/14 才公布，11/13 篩選看不到 Q3
     var ptRev = new Dictionary<string, List<MonthlyRevenue>>
     {

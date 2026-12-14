@@ -18,6 +18,8 @@ public class AppSettings
 {
     public int HistoryMonths { get; set; } = 36;
     public float FontSize { get; set; } = 9.5f;
+    /// <summary>資料（營收、EPS、日線、新聞…）存放的資料夾；空白 = 預設位置</summary>
+    public string DataDir { get; set; } = "";
     public BacktestSettings Backtest { get; set; } = new();
     /// <summary>內建策略版本；程式新增內建策略時，舊設定檔自動補上（不會加回使用者刪掉的舊策略）</summary>
     public int PresetsVersion { get; set; }

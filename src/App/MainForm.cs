@@ -47,6 +47,7 @@ public class MainForm : Form
     readonly Button btnExport = new() { Text = "匯出 CSV", AutoSize = true };
     readonly Button btnHelp = new() { Text = "說明", AutoSize = true };
     readonly Button btnBacktestThis = new() { Text = "回測這組條件 ▶", AutoSize = true };
+    readonly Button btnDataDir = new() { Text = "資料位置…", AutoSize = true };
     readonly TabControl tabs = new() { Dock = DockStyle.Fill };
     readonly TabPage tabScreen = new() { Text = "　選股　" };
     readonly TabPage tabBacktest = new() { Text = "　回測　" };
@@ -109,7 +110,7 @@ public class MainForm : Form
             btnUpdate, chkForce, L("歷史月數"), numHistory, chkPrice, Sep(),
             L("篩選月份"), cboMonth, Sep(),
             L("策略"), cboPreset, btnApplyPreset, btnSavePreset, btnDelPreset, btnReset, Sep(),
-            L("排序"), cboSort, chkDesc, chkTop10, L("前"), numTop, L("名(0=全部)"), Sep(), L("字體"), numFont, Sep(), btnExport, btnBacktestThis, btnHelp });
+            L("排序"), cboSort, chkDesc, chkTop10, L("前"), numTop, L("名(0=全部)"), Sep(), L("字體"), numFont, Sep(), btnExport, btnBacktestThis, btnDataDir, btnHelp });
 
         var status = new StatusStrip();
         status.Items.AddRange(new ToolStripItem[] { lblStatus, progress, lblCount });
@@ -165,6 +166,12 @@ public class MainForm : Form
         chkDesc.CheckedChanged += (_, _) => ApplyFilter();
         numTop.ValueChanged += (_, _) => ApplyFilter();
         btnExport.Click += (_, _) => ExportCsv();
+        btnDataDir.Click += (_, _) =>
+        {
+            SaveSettings();
+            using var f = new DataFolderForm(settings);
+            f.ShowDialog(this);
+        };
         btnBacktestThis.Click += (_, _) => { foreach (var sv in savers) sv(); backtest.UseCurrentCriteria(); tabs.SelectedTab = tabBacktest; };
         btnHelp.Click += (_, _) => ShowHelp();
         numFont.Value = (decimal)UiFont.Size;
@@ -503,7 +510,7 @@ public class MainForm : Form
             if (cached != null)
             {
                 SetData(cached);
-                Log($"已載入本機資料（{cached.AvailableMonths().Count} 個月營收），背景檢查是否有新資料…");
+                Log($"已載入本機資料（{cached.AvailableMonths().Count} 個月營收，位置：{ds.CacheDir}），背景檢查是否有新資料…");
             }
         }
         catch (Exception ex) { Log("讀取本機資料失敗：" + ex.Message); }
@@ -689,7 +696,8 @@ public class MainForm : Form
             "5. 雙擊股票看營收/EPS 走勢圖；右鍵可加入自選股、開啟 Goodinfo。\n" +
             "6. 條件組合可「另存策略」，下次直接套用。\n" +
             "7. 排序後前 10 名會上色（1 金、2 銀、3 銅、4~10 淡黃），「#」欄為名次。\n" +
-            "8. 「字體」可調整大小，也可按 Ctrl + / Ctrl -。\n\n" +
+            "8. 「字體」可調整大小，也可按 Ctrl + / Ctrl -。\n" +
+            "9. 「資料位置…」可指定資料存放的資料夾（D 槽、外接硬碟、隨身碟…）。\n\n" +
             "名詞：\n" +
             "‧年增率 = 與去年同月比較；月增率 = 與上月比較\n" +
             "‧創 N 個月新高 = 當月營收是近 N 個月最高\n" +
@@ -895,6 +903,20 @@ public class MainForm : Form
             Application.DoEvents();
             Shot(this, "10_backtest_grid");
             tabs.SelectedTab = tabScreen;
+
+            // 資料位置設定視窗
+            var dfTarget = Path.Combine(Path.GetTempPath(), "tw_smoke_data_" + Guid.NewGuid().ToString("N"));
+            using (var dff = new DataFolderForm(settings))
+            {
+                dff.Show(this); Application.DoEvents();
+                Shot(dff, "11_data_folder");
+                dff.SelectForTest(dfTarget, copy: true);
+                bool okApply = await dff.ApplyAsync(restart: false);
+                Check(okApply && dff.RestartRequested && settings.DataDir == dfTarget && File.Exists(Path.Combine(dfTarget, "daily", Directory.GetFiles(Path.Combine(ds.CacheDir, "daily")).Select(Path.GetFileName).First()!)),
+                    $"指定資料位置並複製現有資料（{DataFolder.Size(dfTarget) / 1024 / 1024} MB）");
+                dff.Close();
+            }
+            settings.DataDir = ""; settings.Save();
 
             // 匯出
             var csv = Path.Combine(dir, "smoke.csv");

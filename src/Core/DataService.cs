@@ -44,7 +44,11 @@ public class DataService
         Directory.CreateDirectory(CacheDir);
     }
 
-    public static string DefaultCacheDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TwRevenueScreener", "cache");
+    /// <summary>程式預設的資料位置（%LOCALAPPDATA%\TwRevenueScreener\cache）</summary>
+    public static string StandardCacheDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TwRevenueScreener", "cache");
+    /// <summary>使用者自訂的資料位置（空白 = 用預設）；程式啟動時由設定檔帶入</summary>
+    public static string? CustomCacheDir { get; set; }
+    public static string DefaultCacheDir => string.IsNullOrWhiteSpace(CustomCacheDir) ? StandardCacheDir : CustomCacheDir!;
 
     static readonly (string Folder, string Market)[] Markets = { ("sii", "上市"), ("otc", "上櫃") };
 
